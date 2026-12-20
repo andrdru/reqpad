@@ -5,6 +5,7 @@
   ];
 
   const MAX_LOG_LINES = 5000;
+  const GLOBAL_EVENT_TYPES = new Set(['persisted', 'vars_save_skipped', 'run_done']);
 
   const state = {
     viewToken: 0,
@@ -416,7 +417,9 @@ steps:
     if (stepState.order.length === 0 && ev.step) {
       ensureStep(stepState, ev.step, ev.line);
     }
-    const targetName = ev.step || (stepState.order.length ? stepState.order[stepState.order.length - 1] : '$run');
+    const targetName = GLOBAL_EVENT_TYPES.has(ev.type)
+      ? '$run'
+      : (ev.step || (stepState.order.length ? stepState.order[stepState.order.length - 1] : '$run'));
     const step = ensureStep(stepState, targetName, ev.line);
 
     switch (ev.type) {
@@ -463,14 +466,13 @@ steps:
         step.error = ev.error || '';
         break;
       case 'run_done':
-        if (step.status === 'running') {
-          if (ev.status === 'success') step.status = 'done';
-          else if (ev.status === 'canceled') step.status = 'stopped';
-          else step.status = 'failed';
-        }
+        step.runStatus = ev.status;
+        if (ev.status === 'success') step.status = 'done';
+        else if (ev.status === 'canceled') step.status = 'stopped';
+        else step.status = 'failed';
         step.items.push({
           type: 'note',
-          kind: ev.status === 'success' ? 'ok' : 'err',
+          kind: ev.status === 'success' ? 'ok' : ev.status === 'canceled' ? 'warn' : 'err',
           text: 'Прогон завершён: ' + ev.status + (ev.error ? ' — ' + ev.error : ''),
         });
         break;
@@ -481,29 +483,40 @@ steps:
 
   function badgeClass(status) {
     switch (status) {
-      case 'done': return 'text-bg-success';
-      case 'stopped': return 'text-bg-warning';
-      case 'failed': return 'text-bg-danger';
-      default: return 'text-bg-primary';
+      case 'done':
+      case 'success':
+        return 'text-bg-success';
+      case 'stopped':
+      case 'canceled':
+        return 'text-bg-warning';
+      case 'failed':
+        return 'text-bg-danger';
+      default:
+        return 'text-bg-primary';
     }
   }
 
   function renderTimeline(container, stepState, onlyStep) {
     if (!stepState || stepState.order.length === 0) return;
-    const names = onlyStep ? [onlyStep] : stepState.order;
+    let names = onlyStep ? [onlyStep] : stepState.order;
+    if (!onlyStep && names.includes('$run')) {
+      names = names.filter((name) => name !== '$run').concat('$run');
+    }
     for (const name of names) {
       if (!stepState.steps.has(name)) continue;
       const step = stepState.steps.get(name);
-      const title = name === '$run' ? 'Прогон' : step.name;
+      const isRun = name === '$run';
+      const title = isRun ? (step.runStatus ? 'Итог прогона' : 'Прогон') : step.name;
+      const displayStatus = isRun && step.runStatus ? step.runStatus : step.status;
       const card = document.createElement('div');
-      card.className = 'card step-card status-' + step.status;
+      card.className = 'card step-card status-' + step.status + (isRun ? ' run-card' : '');
       card.dataset.step = name;
-      card.dataset.status = step.status;
+      card.dataset.status = displayStatus;
 
       const head = document.createElement('div');
       head.className = 'card-header step-header py-2 d-flex justify-content-between align-items-center fw-semibold';
       head.innerHTML = '<span>' + esc(title) + (step.line ? ' <span class="step-line">(стр.' + esc(step.line) + ')</span>' : '') + '</span>' +
-        '<span class="badge ' + badgeClass(step.status) + '">' + esc(step.status) + '</span>';
+        '<span class="badge ' + badgeClass(displayStatus) + '">' + esc(displayStatus) + '</span>';
       card.appendChild(head);
 
       const body = document.createElement('div');
@@ -552,6 +565,8 @@ steps:
         container.appendChild(card);
       }
     }
+    const runCard = container.querySelector('.step-card[data-step="$run"]');
+    if (runCard) container.appendChild(runCard);
   }
 
   function clearRunUI() {
@@ -660,7 +675,9 @@ steps:
         try { ev = JSON.parse(msg.data); } catch (_) { return; }
         ev.type = type;
         applyEvent(run, ev, true);
-        const changedStep = ev.step || (run.order.length ? run.order[run.order.length - 1] : '$run');
+        const changedStep = GLOBAL_EVENT_TYPES.has(type)
+          ? '$run'
+          : (ev.step || (run.order.length ? run.order[run.order.length - 1] : '$run'));
         renderTimeline(byId('timeline'), run, changedStep);
         if (type === 'run_done') {
           run.finished = true;
