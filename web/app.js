@@ -16,7 +16,10 @@
     eventSource: null,
     logs: { list: [], active: null, text: '', token: 0 },
     import: { roles: {}, fields: [], yaml: '', token: 0 },
+    editor: null,
   };
+
+  const HIGHLIGHT_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|((?<!:)\/\/[^\n]*)|\$\{[^}]*\}|\b(if|else|assert|break|fail|exists|contains|matches|true|false|STATUS|OUT|EXIT|HEADER)\b|\b([A-Z][A-Z0-9_]*)(?=\s*=(?!=))|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|\b(curl|jq)\b/g;
 
   const byId = (id) => document.getElementById(id);
 
@@ -133,6 +136,9 @@
     closeEventSource();
     state.run = null;
     state.logs = { list: [], active: null, text: '', token: 0 };
+    state.editor = null;
+    byId('editor-steps').innerHTML = '';
+    byId('add-var-panel').classList.add('d-none');
     byId('log-list').innerHTML = '';
     byId('log-title').textContent = '';
     byId('log-timeline').innerHTML = '';
@@ -483,6 +489,41 @@
     }
   }
 
+  async function saveVars() {
+    if (!state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const values = collectVars();
+    const button = byId('btn-save-vars');
+    button.disabled = true;
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: values,
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      if (state.current && resp.version) state.current.version = resp.version;
+      const saved = resp.saved || [];
+      for (const name of saved) {
+        markFieldUnsaved(name, false);
+        const v = (state.current && state.current.vars ? state.current.vars : []).find((item) => item.name === name);
+        if (v) {
+          v.value = values[name];
+          v.expression = values[name];
+        }
+        if (state.run) {
+          state.run.changed.delete(name);
+          state.run.skipped.delete(name);
+        }
+      }
+      toast(saved.length ? 'Сохранено в файл: ' + saved.join(', ') : 'Изменений нет', true);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function startRun() {
     if (!state.currentName) return;
     closeEventSource();
@@ -597,9 +638,303 @@
     state.activeTab = tab;
     byId('tab-run').classList.toggle('active', tab === 'run');
     byId('tab-logs').classList.toggle('active', tab === 'logs');
+    byId('tab-editor').classList.toggle('active', tab === 'editor');
     byId('tab-content-run').classList.toggle('d-none', tab !== 'run');
     byId('tab-content-logs').classList.toggle('d-none', tab !== 'logs');
+    byId('tab-content-editor').classList.toggle('d-none', tab !== 'editor');
     if (tab === 'logs') loadLogs();
+    if (tab === 'editor') {
+      if (!state.editor) {
+        state.editor = buildEditorState();
+        renderEditorSteps();
+      }
+    }
+  }
+
+  function buildEditorState() {
+    const steps = state.current && state.current.steps ? state.current.steps : [];
+    return {
+      steps: steps.map((step) => ({
+        name: step.name,
+        script: step.script || '',
+        vars: (step.vars || []).map((v) => ({
+          name: v.name,
+          value: v.expression !== undefined ? v.expression : v.value,
+          comment: v.comment || '',
+          generator: !!v.generator,
+          type: v.type || '',
+        })),
+      })),
+    };
+  }
+
+  function highlightScript(text) {
+    let out = '';
+    let last = 0;
+    HIGHLIGHT_RE.lastIndex = 0;
+    let match = HIGHLIGHT_RE.exec(text);
+    while (match) {
+      out += esc(text.slice(last, match.index));
+      let cls = 'tok-var';
+      if (match[1]) cls = 'tok-string';
+      else if (match[2]) cls = 'tok-comment';
+      else if (match[3]) cls = 'tok-kw';
+      else if (match[4]) cls = 'tok-assign';
+      else if (match[5]) cls = 'tok-fn';
+      else if (match[6]) cls = 'tok-cmd';
+      out += '<span class="' + cls + '">' + esc(match[0]) + '</span>';
+      last = match.index + match[0].length;
+      match = HIGHLIGHT_RE.exec(text);
+    }
+    out += esc(text.slice(last));
+    return out;
+  }
+
+  function createScriptEditor(step) {
+    const wrap = document.createElement('div');
+    wrap.className = 'code-editor';
+    const pre = document.createElement('pre');
+    pre.className = 'code-highlight';
+    pre.setAttribute('aria-hidden', 'true');
+    const code = document.createElement('code');
+    pre.appendChild(code);
+    const ta = document.createElement('textarea');
+    ta.className = 'code-input-editor form-control';
+    ta.rows = 10;
+    ta.spellcheck = false;
+    ta.setAttribute('wrap', 'off');
+    ta.value = step.script;
+    const sync = () => {
+      code.innerHTML = highlightScript(ta.value) + '\n';
+      pre.scrollTop = ta.scrollTop;
+      pre.scrollLeft = ta.scrollLeft;
+    };
+    ta.addEventListener('input', () => {
+      step.script = ta.value;
+      sync();
+    });
+    ta.addEventListener('scroll', () => {
+      pre.scrollTop = ta.scrollTop;
+      pre.scrollLeft = ta.scrollLeft;
+    });
+    wrap.appendChild(pre);
+    wrap.appendChild(ta);
+    sync();
+    return wrap;
+  }
+
+  function renderEditorSteps() {
+    const container = byId('editor-steps');
+    container.innerHTML = '';
+    if (!state.editor) return;
+    for (const step of state.editor.steps) {
+      const card = document.createElement('div');
+      card.className = 'card mb-3';
+      card.dataset.step = step.name;
+
+      const header = document.createElement('div');
+      header.className = 'card-header bg-body d-flex justify-content-between align-items-center';
+      header.innerHTML = '<span class="fw-semibold font-monospace">' + esc(step.name) + '</span>';
+      card.appendChild(header);
+
+      const body = document.createElement('div');
+      body.className = 'card-body p-3';
+
+      const varsHead = document.createElement('div');
+      varsHead.className = 'd-flex align-items-center gap-2 mb-2';
+      varsHead.innerHTML = '<span class="small fw-semibold">Локальные переменные</span>';
+      const addVarBtn = document.createElement('button');
+      addVarBtn.type = 'button';
+      addVarBtn.className = 'btn btn-outline-secondary btn-sm py-0 px-2';
+      addVarBtn.textContent = '+ Добавить';
+      addVarBtn.addEventListener('click', () => {
+        step.vars.push({ name: '', value: '', comment: '', generator: false, type: '' });
+        renderEditorSteps();
+        const inputs = container.querySelectorAll('.editor-vars input[data-field="name"]');
+        if (inputs.length) inputs[inputs.length - 1].focus();
+      });
+      varsHead.appendChild(addVarBtn);
+      body.appendChild(varsHead);
+
+      if (step.vars.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'small text-secondary mb-2';
+        empty.textContent = 'Локальных переменных нет';
+        body.appendChild(empty);
+      } else {
+        const table = document.createElement('table');
+        table.className = 'table table-sm editor-vars mb-2';
+        const tbody = document.createElement('tbody');
+        for (const v of step.vars) {
+          const tr = document.createElement('tr');
+
+          const nameInput = document.createElement('input');
+          nameInput.className = 'form-control form-control-sm font-monospace';
+          nameInput.type = 'text';
+          nameInput.placeholder = 'NAME';
+          nameInput.value = v.name;
+          nameInput.dataset.field = 'name';
+          nameInput.addEventListener('input', () => { v.name = nameInput.value; });
+
+          const valueInput = document.createElement('input');
+          valueInput.className = 'form-control form-control-sm font-monospace';
+          valueInput.type = 'text';
+          valueInput.placeholder = 'значение или RAND_UUID()';
+          valueInput.value = v.value;
+          valueInput.dataset.field = 'value';
+          valueInput.addEventListener('input', () => { v.value = valueInput.value; });
+
+          const commentInput = document.createElement('input');
+          commentInput.className = 'form-control form-control-sm';
+          commentInput.type = 'text';
+          commentInput.placeholder = 'комментарий';
+          commentInput.value = v.comment;
+          commentInput.dataset.field = 'comment';
+          commentInput.addEventListener('input', () => { v.comment = commentInput.value; });
+
+          for (const [input, cls] of [[nameInput, 'var-name'], [valueInput, 'var-value'], [commentInput, 'var-comment']]) {
+            const td = document.createElement('td');
+            td.className = cls;
+            td.appendChild(input);
+            tr.appendChild(td);
+          }
+
+          const tdDel = document.createElement('td');
+          tdDel.className = 'text-end var-del';
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-outline-danger btn-sm py-0 px-2';
+          delBtn.title = 'Удалить переменную';
+          delBtn.textContent = '×';
+          delBtn.addEventListener('click', () => {
+            step.vars.splice(step.vars.indexOf(v), 1);
+            renderEditorSteps();
+          });
+          tdDel.appendChild(delBtn);
+          tr.appendChild(tdDel);
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        const tableWrap = document.createElement('div');
+        tableWrap.className = 'table-responsive';
+        tableWrap.appendChild(table);
+        body.appendChild(tableWrap);
+      }
+
+      const scriptLabel = document.createElement('label');
+      scriptLabel.className = 'form-label small fw-semibold mb-1';
+      scriptLabel.textContent = 'Скрипт шага';
+      body.appendChild(scriptLabel);
+      body.appendChild(createScriptEditor(step));
+
+      card.appendChild(body);
+      container.appendChild(card);
+    }
+  }
+
+  async function saveEditor() {
+    if (!state.currentName || !state.editor) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const button = byId('btn-save-editor');
+    button.disabled = true;
+    const steps = state.editor.steps.map((step) => ({
+      name: step.name,
+      script: step.script,
+      vars: step.vars
+        .filter((v) => v.name.trim() || v.value.trim() || v.comment.trim())
+        .map((v) => ({
+          name: v.name,
+          value: v.value,
+          comment: v.comment,
+          generator: !!v.generator,
+          type: v.type || '',
+        })),
+    }));
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/edit', {
+        steps,
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      if (state.current && resp.version) state.current.version = resp.version;
+      toast('Сценарий сохранён', true);
+      if (state.current) {
+        state.current.steps = steps.map((step) => ({
+          name: step.name,
+          script: step.script,
+          vars: step.vars.map((v) => ({
+            name: v.name,
+            value: v.value,
+            expression: v.value,
+            comment: v.comment,
+            generator: v.generator,
+            type: v.type,
+          })),
+        }));
+        state.current.errors = [];
+        renderScenarioHeader();
+      }
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function reloadEditor() {
+    if (!state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const formValues = collectVars();
+    await loadScenarioDetail();
+    if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+    for (const [varName, value] of Object.entries(formValues)) setFieldValue(varName, value);
+    state.editor = buildEditorState();
+    renderEditorSteps();
+  }
+
+  function showAddVarPanel(show) {
+    const panel = byId('add-var-panel');
+    panel.classList.toggle('d-none', !show);
+    if (show) byId('add-var-name').focus();
+  }
+
+  async function submitAddVar(event) {
+    event.preventDefault();
+    if (!state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const name = byId('add-var-name').value.trim();
+    const value = byId('add-var-value').value;
+    const comment = byId('add-var-comment').value.trim();
+    if (!name) {
+      toast('Укажите имя переменной');
+      return;
+    }
+    const button = byId('btn-add-var-submit');
+    const formValues = collectVars();
+    button.disabled = true;
+    try {
+      await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: {},
+        add: [{ name, value, comment }],
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      byId('add-var-name').value = '';
+      byId('add-var-value').value = '';
+      byId('add-var-comment').value = '';
+      showAddVarPanel(false);
+      toast('Переменная добавлена: ' + name, true);
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [varName, value] of Object.entries(formValues)) setFieldValue(varName, value);
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function loadLogs() {
@@ -792,7 +1127,14 @@
     byId('btn-import').addEventListener('click', showImport);
     byId('tab-run').addEventListener('click', () => switchTab('run'));
     byId('tab-logs').addEventListener('click', () => switchTab('logs'));
+    byId('tab-editor').addEventListener('click', () => switchTab('editor'));
+    byId('btn-add-var').addEventListener('click', () => showAddVarPanel(byId('add-var-panel').classList.contains('d-none')));
+    byId('btn-add-var-cancel').addEventListener('click', () => showAddVarPanel(false));
+    byId('add-var-form').addEventListener('submit', submitAddVar);
+    byId('btn-save-editor').addEventListener('click', saveEditor);
+    byId('btn-reload-editor').addEventListener('click', reloadEditor);
     byId('btn-run').addEventListener('click', startRun);
+    byId('btn-save-vars').addEventListener('click', saveVars);
     byId('vars-form').addEventListener('submit', (event) => event.preventDefault());
     byId('btn-cancel').addEventListener('click', cancelRun);
     byId('log-raw-toggle').addEventListener('change', applyLogViewMode);

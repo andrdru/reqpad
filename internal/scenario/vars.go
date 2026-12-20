@@ -252,6 +252,11 @@ func FormatValue(value string) string {
 	return quoteString(value)
 }
 
+// FormatTypedValue renders a runtime value as a YAML scalar token for the given variable type.
+func FormatTypedValue(value string, typ ValueType) string {
+	return formatValueForType(value, typ)
+}
+
 func formatValueForType(value string, typ ValueType) string {
 	switch typ {
 	case TypeNumber:

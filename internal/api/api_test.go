@@ -1097,3 +1097,473 @@ func TestRunEventsLastEventID(t *testing.T) {
 		t.Fatalf("unexpected replay with Last-Event-ID=1:\n%s", text)
 	}
 }
+
+type testVarDTO struct {
+	Name       string  `json:"name"`
+	Value      string  `json:"value"`
+	Expression string  `json:"expression"`
+	Type       string  `json:"type"`
+	Comment    *string `json:"comment"`
+	Generator  bool    `json:"generator"`
+}
+
+type testStepDTO struct {
+	Name   string       `json:"name"`
+	Script string       `json:"script"`
+	Vars   []testVarDTO `json:"vars"`
+}
+
+type testScenarioDetail struct {
+	Name  string        `json:"name"`
+	Vars  []testVarDTO  `json:"vars"`
+	Steps []testStepDTO `json:"steps"`
+}
+
+func loadScenarioDetailForTest(ts *testServer, name string) (*testScenarioDetail, error) {
+	var detail testScenarioDetail
+
+	status := ts.doJSON(http.MethodGet, "/api/scenarios/"+name, nil, &detail)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("status %d", status)
+	}
+
+	return &detail, nil
+}
+
+func TestScenarioVarsAdd(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `vars:
+  COMPANY_ID: 12345                 # company id
+  NAME: reqpad                      # client name
+steps:
+  s:
+    script: |
+      break
+`
+	ts.writeScenario("varsadd", text)
+
+	var resp struct {
+		Added []string `json:"added"`
+	}
+
+	status := ts.doJSON(http.MethodPost, "/api/scenarios/varsadd/vars", map[string]any{
+		"vars": map[string]string{},
+		"add": []map[string]string{
+			{"name": "NEW_VAR", "value": "42", "comment": "new value"},
+			{"name": "GEN", "value": "RAND_UUID()"},
+		},
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+
+	if strings.Join(resp.Added, ",") != "GEN,NEW_VAR" {
+		t.Fatalf("added = %v", resp.Added)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varsadd.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	want := strings.Replace(text, "steps:\n",
+		"  NEW_VAR: 42  # new value\n  GEN: RAND_UUID()\nsteps:\n", 1)
+	if string(data) != want {
+		t.Fatalf("file mismatch:\n%s\nwant:\n%s", data, want)
+	}
+
+	detail, err := loadScenarioDetailForTest(ts, "varsadd")
+	if err != nil {
+		t.Fatalf("detail: %v", err)
+	}
+
+	var genExpr string
+	for _, v := range detail.Vars {
+		if v.Name == "GEN" {
+			genExpr = v.Expression
+		}
+	}
+
+	if genExpr != "RAND_UUID()" {
+		t.Fatalf("GEN expression = %q", genExpr)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsadd/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "NEW_VAR", "value": "1"}},
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("duplicate status = %d, want 400", status)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsadd/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "if", "value": "1"}},
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("reserved status = %d, want 400", status)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsadd/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "BAD-NAME", "value": "1"}},
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("invalid name status = %d, want 400", status)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsadd/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "BAD_CTRL", "value": "RAND_UUID()\rEVIL: (x)"}},
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("control char status = %d, want 400", status)
+	}
+
+	ts.writeScenario("novars", "steps:\n  s:\n    script: |\n      break\n")
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/novars/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "FIRST", "value": "hello world"}},
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("novars status = %d", status)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "novars.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if !strings.HasPrefix(string(data), "vars:\n  FIRST: \"hello world\"\n\nsteps:\n") {
+		t.Fatalf("novars file:\n%s", data)
+	}
+
+	ts.writeScenario("emptyvars", "vars:\n# no vars yet\nsteps:\n  s:\n    script: |\n      break\n")
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/emptyvars/vars", map[string]any{
+		"vars": map[string]string{},
+		"add":  []map[string]string{{"name": "P", "value": "1"}},
+	}, nil); status != http.StatusOK {
+		t.Fatalf("emptyvars status = %d", status)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "emptyvars.yaml"))
+	if err != nil {
+		t.Fatalf("read emptyvars: %v", err)
+	}
+
+	if !strings.HasPrefix(string(data), "vars:\n  P: 1\n# no vars yet\nsteps:\n") {
+		t.Fatalf("emptyvars file:\n%s", data)
+	}
+}
+
+func TestScenarioEdit(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `# header comment
+vars:
+  API_URL: http://127.0.0.1:1   # endpoint
+steps:
+  first:
+    vars:
+      TOKEN: RAND_UUID()    # random token
+      COUNT: "123"          # string number
+    script: |
+      // comment line
+      echo ${TOKEN}
+
+      break
+# between steps
+  second:
+    script: |
+      break
+# trailing comment
+`
+	ts.writeScenario("editme", text)
+
+	detail, err := loadScenarioDetailForTest(ts, "editme")
+	if err != nil {
+		t.Fatalf("detail: %v", err)
+	}
+
+	if len(detail.Steps) != 2 || detail.Steps[0].Script != "// comment line\necho ${TOKEN}\n\nbreak\n" {
+		t.Fatalf("unexpected steps: %+v", detail.Steps)
+	}
+
+	if detail.Steps[0].Vars[0].Expression != "RAND_UUID()" || detail.Steps[0].Vars[1].Expression != "123" {
+		t.Fatalf("unexpected expressions: %+v", detail.Steps[0].Vars)
+	}
+
+	body := map[string]any{
+		"steps": []map[string]any{
+			{
+				"name":   "first",
+				"script": "// changed comment\necho ${TOKEN}\n\nbreak\n",
+				"vars": []map[string]any{
+					{"name": "TOKEN", "value": `RAND_HEX(8)`, "comment": "new token", "generator": true},
+					{"name": "COUNT", "value": "123", "comment": "kept string", "generator": false, "type": "string"},
+					{"name": "EXTRA", "value": "plain", "comment": "", "generator": false, "type": ""},
+				},
+			},
+			{
+				"name":   "second",
+				"script": "break\n",
+				"vars":   []map[string]any{},
+			},
+		},
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/editme/edit", body, nil); status != http.StatusOK {
+		t.Fatalf("edit status = %d", status)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "editme.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	out := string(data)
+	if !strings.HasPrefix(out, "# header comment\nvars:\n  API_URL: http://127.0.0.1:1   # endpoint\nsteps:\n") {
+		t.Fatalf("top part changed:\n%s", out)
+	}
+
+	if !strings.Contains(out, "# trailing comment") {
+		t.Fatalf("trailing comment lost:\n%s", out)
+	}
+
+	for _, want := range []string{
+		"    vars:\n",
+		"      TOKEN: RAND_HEX(8)  # new token\n",
+		"      COUNT: \"123\"  # kept string\n",
+		"      EXTRA: plain\n",
+		"      // changed comment\n",
+		"    script: |\n      break\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	detail, err = loadScenarioDetailForTest(ts, "editme")
+	if err != nil {
+		t.Fatalf("detail after edit: %v", err)
+	}
+
+	if detail.Steps[0].Vars[0].Expression != `RAND_HEX("8")` || detail.Steps[0].Vars[1].Type != "string" {
+		t.Fatalf("vars after edit: %+v", detail.Steps[0].Vars)
+	}
+
+	badCases := []struct {
+		name string
+		body map[string]any
+	}{
+		{
+			name: "invalid script",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "if (\n", "vars": []map[string]any{}},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "missing step",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "unknown step",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "break\n", "vars": []map[string]any{}},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+					{"name": "third", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "invalid var name",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "break\n", "vars": []map[string]any{{"name": "bad name", "value": "1"}}},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "invalid generator",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{
+						"name":   "first",
+						"script": "break\n",
+						"vars":   []map[string]any{{"name": "TOKEN", "value": "not a call", "generator": true}},
+					},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "carriage return in script",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "break\rEVIL: (x)\n", "vars": []map[string]any{}},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "reserved local var",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{"name": "first", "script": "break\n", "vars": []map[string]any{{"name": "if", "value": "1"}}},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "duplicate local var",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{
+						"name":   "first",
+						"script": "break\n",
+						"vars": []map[string]any{
+							{"name": "A", "value": "1"},
+							{"name": "A", "value": "2"},
+						},
+					},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+		{
+			name: "control char in generator",
+			body: map[string]any{
+				"steps": []map[string]any{
+					{
+						"name":   "first",
+						"script": "break\n",
+						"vars":   []map[string]any{{"name": "TOKEN", "value": "RAND_UUID()\rEVIL: (x)", "generator": true}},
+					},
+					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
+				},
+			},
+		},
+	}
+
+	before, err := os.ReadFile(filepath.Join(ts.scenariosDir, "editme.yaml"))
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+
+	for _, tc := range badCases {
+		status := ts.doJSON(http.MethodPost, "/api/scenarios/editme/edit", tc.body, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", tc.name, status)
+		}
+	}
+
+	after, err := os.ReadFile(filepath.Join(ts.scenariosDir, "editme.yaml"))
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+
+	if !bytes.Equal(after, before) {
+		t.Fatalf("file changed after invalid edits")
+	}
+
+	conflictBody := map[string]any{
+		"steps":   body["steps"],
+		"version": "stale",
+	}
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/editme/edit", conflictBody, nil); status != http.StatusConflict {
+		t.Fatalf("edit conflict status = %d, want 409", status)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/missing/edit", body, nil); status != http.StatusNotFound {
+		t.Fatalf("missing scenario status = %d, want 404", status)
+	}
+}
+
+func TestScenarioVarsSave(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `vars:
+  COMPANY_ID: 12345                 # company id
+  NAME: reqpad                      # client name
+  TOKEN: RAND_UUID()                # generator
+steps:
+  s:
+    script: |
+      break
+`
+	ts.writeScenario("varsave", text)
+
+	var resp struct {
+		Saved []string `json:"saved"`
+	}
+
+	status := ts.doJSON(http.MethodPost, "/api/scenarios/varsave/vars", map[string]any{
+		"vars": map[string]string{
+			"COMPANY_ID": "777",
+			"NAME":       "reqpad",
+			"TOKEN":      "overwritten",
+			"UNKNOWN":    "x",
+		},
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+
+	if len(resp.Saved) != 1 || resp.Saved[0] != "COMPANY_ID" {
+		t.Fatalf("saved = %v", resp.Saved)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varsave.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	want := strings.Replace(text, "COMPANY_ID: 12345", "COMPANY_ID: 777", 1)
+	if string(data) != want {
+		t.Fatalf("file changed unexpectedly:\n%s", data)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsave/vars", map[string]any{
+		"vars": map[string]string{"COMPANY_ID": "777"},
+	}, &resp)
+	if status != http.StatusOK || len(resp.Saved) != 0 {
+		t.Fatalf("no-change status=%d saved=%v", status, resp.Saved)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/varsave/vars", map[string]any{
+		"vars": map[string]string{"COMPANY_ID": "778"},
+	}, nil); status != http.StatusOK {
+		t.Fatalf("second save status = %d", status)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/missing/vars", map[string]any{
+		"vars": map[string]string{"A": "1"},
+	}, nil); status != http.StatusNotFound {
+		t.Fatalf("missing status = %d, want 404", status)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/varsave/vars", map[string]any{
+		"vars":    map[string]string{"COMPANY_ID": "999"},
+		"version": "stale",
+	}, nil); status != http.StatusConflict {
+		t.Fatalf("conflict status = %d, want 409", status)
+	}
+}

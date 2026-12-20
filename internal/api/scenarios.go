@@ -2,11 +2,15 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,9 +21,12 @@ import (
 )
 
 const (
-	scenariosDirPerm = 0o755
-	scenarioFilePerm = 0o600
+	scenariosDirPerm    = 0o755
+	scenarioFilePerm    = 0o600
+	firstPrintableASCII = ' '
 )
+
+var callExprRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)$`)
 
 type scenarioListItem struct {
 	Name   string   `json:"name"`
@@ -31,23 +38,26 @@ type scenarioListResponse struct {
 }
 
 type varDTO struct {
-	Name      string  `json:"name"`
-	Value     string  `json:"value"`
-	Type      string  `json:"type"`
-	FormType  string  `json:"form_type"`
-	Comment   *string `json:"comment"`
-	Generator bool    `json:"generator"`
-	Line      int     `json:"line"`
+	Name       string  `json:"name"`
+	Value      string  `json:"value"`
+	Expression string  `json:"expression"`
+	Type       string  `json:"type"`
+	FormType   string  `json:"form_type"`
+	Comment    *string `json:"comment"`
+	Generator  bool    `json:"generator"`
+	Line       int     `json:"line"`
 }
 
 type stepDTO struct {
-	Name string   `json:"name"`
-	Line int      `json:"line"`
-	Vars []varDTO `json:"vars"`
+	Name   string   `json:"name"`
+	Line   int      `json:"line"`
+	Script string   `json:"script"`
+	Vars   []varDTO `json:"vars"`
 }
 
 type scenarioDTO struct {
 	Name       string    `json:"name"`
+	Version    string    `json:"version"`
 	Entrypoint *string   `json:"entrypoint"`
 	Vars       []varDTO  `json:"vars"`
 	Steps      []stepDTO `json:"steps"`
@@ -57,6 +67,43 @@ type scenarioDTO struct {
 type saveScenarioRequest struct {
 	Name string `json:"name"`
 	YAML string `json:"yaml"`
+}
+
+type newVarRequest struct {
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Comment string `json:"comment"`
+}
+
+type saveVarsRequest struct {
+	Vars    map[string]string `json:"vars"`
+	Add     []newVarRequest   `json:"add"`
+	Version string            `json:"version"`
+}
+
+type saveVarsResponse struct {
+	Saved   []string `json:"saved"`
+	Added   []string `json:"added"`
+	Version string   `json:"version"`
+}
+
+type varEditRequest struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Comment   string `json:"comment"`
+	Generator bool   `json:"generator"`
+	Type      string `json:"type"`
+}
+
+type stepEditRequest struct {
+	Name   string           `json:"name"`
+	Script string           `json:"script"`
+	Vars   []varEditRequest `json:"vars"`
+}
+
+type editScenarioRequest struct {
+	Steps   []stepEditRequest `json:"steps"`
+	Version string            `json:"version"`
 }
 
 func (a *API) handleScenarioList(w http.ResponseWriter, r *http.Request) {
@@ -171,14 +218,14 @@ func (a *API) handleScenarioSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(sc.Steps) == 0 {
-		writeErrors(w, http.StatusBadRequest, "scenario validation failed", []string{"scenario has no steps"})
+		writeErrors(w, "scenario validation failed", []string{"scenario has no steps"})
 
 		return
 	}
 
 	errs, _ := a.validateScenario(r.Context(), sc)
 	if len(errs) > 0 {
-		writeErrors(w, http.StatusBadRequest, "scenario validation failed", errs)
+		writeErrors(w, "scenario validation failed", errs)
 
 		return
 	}
@@ -205,7 +252,7 @@ func (a *API) handleScenarioSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeScenarioFile(path string, data []byte) error {
-	if info, err := os.Lstat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil { //nolint:gosec // path built from validated scenario name
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("api.writeScenarioFile: %w: scenario file is a symlink", ErrInvalidRequest)
 		}
@@ -228,11 +275,11 @@ func writeScenarioFile(path string, data []byte) error {
 		return fmt.Errorf("api.writeScenarioFile: %w", removeScenarioTemp(tmpName, err))
 	}
 
-	if err := os.Chmod(tmpName, scenarioFilePerm); err != nil {
+	if err := os.Chmod(tmpName, scenarioFilePerm); err != nil { //nolint:gosec // temp file in scenarios dir
 		return fmt.Errorf("api.writeScenarioFile: %w", removeScenarioTemp(tmpName, err))
 	}
 
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := os.Rename(tmpName, path); err != nil { //nolint:gosec // path built from validated scenario name
 		return fmt.Errorf("api.writeScenarioFile: %w", removeScenarioTemp(tmpName, err))
 	}
 
@@ -249,11 +296,510 @@ func closeScenarioTemp(f *os.File, name string, cause error) error {
 }
 
 func removeScenarioTemp(name string, cause error) error {
-	if rerr := os.Remove(name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+	if rerr := os.Remove(name); rerr != nil && !errors.Is(rerr, os.ErrNotExist) { //nolint:gosec // temp name from os.CreateTemp
 		return errors.Join(cause, rerr)
 	}
 
 	return cause
+}
+
+func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
+	var req saveVarsRequest
+
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeRequestError(w, err)
+
+		return
+	}
+
+	name := r.PathValue("name")
+
+	path, ok := a.scenarioPath(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	if !isRegularFile(path) {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // path built from validated scenario name
+	if err != nil {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	if req.Version != "" && req.Version != scenarioVersion(data) {
+		writeError(w, http.StatusConflict, "scenario was modified")
+
+		return
+	}
+
+	sc, err := scenario.Parse(string(data), path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	lines := strings.Split(string(data), "\n")
+	savedNames := make([]string, 0, len(req.Vars))
+
+	for varName, value := range req.Vars {
+		v, ok := sc.Var(varName)
+		if !ok || v.Kind != scenario.VarLiteral || v.Literal == value {
+			continue
+		}
+
+		lines[v.LineIndex] = v.Prefix + scenario.FormatTypedValue(value, v.Type) + v.Suffix
+
+		savedNames = append(savedNames, varName)
+	}
+
+	sort.Strings(savedNames)
+
+	addedLines, addedNames, err := buildNewVarLines(sc, req.Add)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	sort.Strings(addedNames)
+
+	lines, err = insertNewVars(lines, sc, addedLines)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	if len(savedNames) == 0 && len(addedNames) == 0 {
+		writeJSON(w, http.StatusOK, saveVarsResponse{
+			Saved: savedNames, Added: addedNames, Version: scenarioVersion(data),
+		})
+
+		return
+	}
+
+	newText := strings.Join(lines, "\n")
+	if !a.commitScenarioText(w, r, path, newText) {
+		return
+	}
+
+	writeJSON(w, http.StatusOK, saveVarsResponse{
+		Saved: savedNames, Added: addedNames, Version: scenarioVersion([]byte(newText)),
+	})
+}
+
+func buildNewVarLines(sc *scenario.Scenario, add []newVarRequest) (addedLines []string, addedNames []string, err error) {
+	addedLines = make([]string, 0, len(add))
+	addedNames = make([]string, 0, len(add))
+
+	for _, nv := range add {
+		newName := strings.TrimSpace(nv.Name)
+		if !script.IsValidIdent(newName) {
+			return nil, nil, fmt.Errorf("%w: invalid variable name %q", ErrInvalidRequest, nv.Name)
+		}
+
+		if script.IsReservedWord(newName) {
+			return nil, nil, fmt.Errorf("%w: variable %q is reserved", ErrInvalidRequest, newName)
+		}
+
+		if _, exists := sc.Var(newName); exists {
+			return nil, nil, fmt.Errorf("%w: variable %q already exists", ErrInvalidRequest, newName)
+		}
+
+		if slices.Contains(addedNames, newName) {
+			return nil, nil, fmt.Errorf("%w: duplicate variable %q", ErrInvalidRequest, newName)
+		}
+
+		token, tokErr := editorValueToken(nv.Value, false, "")
+		if tokErr != nil {
+			return nil, nil, tokErr
+		}
+
+		line := "  " + newName + ": " + token
+		if comment := sanitizeComment(nv.Comment); comment != "" {
+			line += "  # " + comment
+		}
+
+		addedLines = append(addedLines, line)
+		addedNames = append(addedNames, newName)
+	}
+
+	return addedLines, addedNames, nil
+}
+
+func insertNewVars(lines []string, sc *scenario.Scenario, addedLines []string) ([]string, error) {
+	if len(addedLines) == 0 {
+		return lines, nil
+	}
+
+	if len(sc.Vars) > 0 {
+		insertAt := 0
+		for i := range sc.Vars {
+			if sc.Vars[i].LineIndex+1 > insertAt {
+				insertAt = sc.Vars[i].LineIndex + 1
+			}
+		}
+
+		return insertLines(lines, insertAt, addedLines), nil
+	}
+
+	if varsIdx := findTopLevelKey(lines, "vars:"); varsIdx >= 0 {
+		return insertLines(lines, varsIdx+1, addedLines), nil
+	}
+
+	stepsIdx := findTopLevelKey(lines, "steps:")
+	if stepsIdx < 0 {
+		return nil, fmt.Errorf("%w: scenario has no steps section", ErrInvalidRequest)
+	}
+
+	block := append([]string{"vars:"}, addedLines...)
+	block = append(block, "")
+
+	return insertLines(lines, stepsIdx, block), nil
+}
+
+func (a *API) handleScenarioEdit(w http.ResponseWriter, r *http.Request) {
+	var req editScenarioRequest
+
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeRequestError(w, err)
+
+		return
+	}
+
+	name := r.PathValue("name")
+
+	path, ok := a.scenarioPath(name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	if !isRegularFile(path) {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // path built from validated scenario name
+	if err != nil {
+		writeError(w, http.StatusNotFound, "scenario not found")
+
+		return
+	}
+
+	if req.Version != "" && req.Version != scenarioVersion(data) {
+		writeError(w, http.StatusConflict, "scenario was modified")
+
+		return
+	}
+
+	text := string(data)
+
+	sc, err := scenario.Parse(text, path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	lines := strings.Split(text, "\n")
+
+	stepsIdx := findTopLevelKey(lines, "steps:")
+	if stepsIdx < 0 {
+		writeError(w, http.StatusBadRequest, "scenario has no steps section")
+
+		return
+	}
+
+	edits, err := indexStepEdits(sc, req.Steps)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	stepsText, err := renderStepsSection(sc, edits)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	tail := strings.Join(lines[findStepsTailStart(lines, stepsIdx):], "\n")
+
+	newText := stepsText
+	if head := strings.Join(lines[:stepsIdx], "\n"); head != "" {
+		newText = head + "\n" + stepsText
+	}
+
+	if tail != "" {
+		newText += "\n" + tail
+	}
+
+	if !a.commitScenarioText(w, r, path, newText) {
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"name": name, "version": scenarioVersion([]byte(newText))})
+}
+
+func indexStepEdits(sc *scenario.Scenario, steps []stepEditRequest) (map[string]stepEditRequest, error) {
+	known := make(map[string]struct{}, len(sc.Steps))
+	for i := range sc.Steps {
+		known[sc.Steps[i].Name] = struct{}{}
+	}
+
+	edits := make(map[string]stepEditRequest, len(steps))
+	for _, stepEdit := range steps {
+		if _, dup := edits[stepEdit.Name]; dup {
+			return nil, fmt.Errorf("%w: duplicate step %q", ErrInvalidRequest, stepEdit.Name)
+		}
+
+		if _, ok := known[stepEdit.Name]; !ok {
+			return nil, fmt.Errorf("%w: unknown step %q", ErrInvalidRequest, stepEdit.Name)
+		}
+
+		edits[stepEdit.Name] = stepEdit
+	}
+
+	return edits, nil
+}
+
+func renderStepsSection(sc *scenario.Scenario, edits map[string]stepEditRequest) (string, error) {
+	var sb strings.Builder
+
+	sb.WriteString("steps:\n")
+
+	for i := range sc.Steps {
+		step := &sc.Steps[i]
+
+		edit, ok := edits[step.Name]
+		if !ok {
+			return "", fmt.Errorf("%w: missing step %q", ErrInvalidRequest, step.Name)
+		}
+
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+
+		fmt.Fprintf(&sb, "  %s:\n", step.Name)
+
+		if err := writeStepVars(&sb, edit.Vars); err != nil {
+			return "", err
+		}
+
+		if err := writeStepScript(&sb, edit.Script); err != nil {
+			return "", err
+		}
+	}
+
+	return sb.String(), nil
+}
+
+func writeStepVars(sb *strings.Builder, all []varEditRequest) error {
+	vars := make([]varEditRequest, 0, len(all))
+	for _, v := range all {
+		if strings.TrimSpace(v.Name) == "" && strings.TrimSpace(v.Value) == "" && strings.TrimSpace(v.Comment) == "" {
+			continue
+		}
+
+		vars = append(vars, v)
+	}
+
+	if len(vars) == 0 {
+		return nil
+	}
+
+	sb.WriteString("    vars:\n")
+
+	for _, v := range vars {
+		varName := strings.TrimSpace(v.Name)
+		if !script.IsValidIdent(varName) {
+			return fmt.Errorf("%w: invalid variable name %q", ErrInvalidRequest, v.Name)
+		}
+
+		token, err := editorValueToken(v.Value, v.Generator, v.Type)
+		if err != nil {
+			return err
+		}
+
+		fmt.Fprintf(sb, "      %s: %s", varName, token)
+
+		if comment := sanitizeComment(v.Comment); comment != "" {
+			fmt.Fprintf(sb, "  # %s", comment)
+		}
+
+		sb.WriteByte('\n')
+	}
+
+	return nil
+}
+
+func writeStepScript(sb *strings.Builder, scriptText string) error {
+	normalized, err := normalizeScriptText(scriptText)
+	if err != nil {
+		return err
+	}
+
+	sb.WriteString("    script: |\n")
+
+	if normalized == "" {
+		return nil
+	}
+
+	for _, line := range strings.Split(normalized, "\n") {
+		if strings.TrimSpace(line) == "" {
+			sb.WriteByte('\n')
+
+			continue
+		}
+
+		sb.WriteString("      " + line + "\n")
+	}
+
+	return nil
+}
+
+func normalizeScriptText(scriptText string) (string, error) {
+	normalized := strings.ReplaceAll(scriptText, "\r\n", "\n")
+
+	for _, r := range normalized {
+		if r != '\n' && r != '\t' && r < firstPrintableASCII {
+			return "", fmt.Errorf("%w: script contains control characters", ErrInvalidRequest)
+		}
+	}
+
+	return strings.TrimSuffix(normalized, "\n"), nil
+}
+
+func (a *API) commitScenarioText(w http.ResponseWriter, r *http.Request, path, newText string) bool {
+	updated, err := scenario.Parse(newText, path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return false
+	}
+
+	if errs, _ := a.validateScenario(r.Context(), updated); len(errs) > 0 {
+		writeErrors(w, "scenario validation failed", errs)
+
+		return false
+	}
+
+	if err := writeScenarioFile(path, []byte(newText)); err != nil {
+		if errors.Is(err, ErrInvalidRequest) {
+			writeError(w, http.StatusBadRequest, err.Error())
+
+			return false
+		}
+
+		writeError(w, http.StatusInternalServerError, err.Error())
+
+		return false
+	}
+
+	return true
+}
+
+func editorValueToken(value string, generator bool, typ string) (string, error) {
+	for _, r := range value {
+		if r < firstPrintableASCII {
+			return "", fmt.Errorf("%w: value contains control characters", ErrInvalidRequest)
+		}
+	}
+
+	if generator {
+		token := strings.TrimSpace(value)
+		if !callExprRe.MatchString(token) {
+			return "", fmt.Errorf("%w: invalid generator expression %q", ErrInvalidRequest, value)
+		}
+
+		return token, nil
+	}
+
+	if typ != "" {
+		return scenario.FormatTypedValue(value, scenario.ValueType(typ)), nil
+	}
+
+	if callExprRe.MatchString(strings.TrimSpace(value)) {
+		return strings.TrimSpace(value), nil
+	}
+
+	return scenario.FormatValue(value), nil
+}
+
+func sanitizeComment(comment string) string {
+	comment = strings.ReplaceAll(comment, "\r", " ")
+	comment = strings.ReplaceAll(comment, "\n", " ")
+
+	return strings.TrimSpace(comment)
+}
+
+func insertLines(lines []string, at int, insert []string) []string {
+	out := make([]string, 0, len(lines)+len(insert))
+	out = append(out, lines[:at]...)
+	out = append(out, insert...)
+	out = append(out, lines[at:]...)
+
+	return out
+}
+
+func findStepsTailStart(lines []string, stepsIdx int) int {
+	pendingComment := -1
+
+	for i := stepsIdx + 1; i < len(lines); i++ {
+		line := lines[i]
+		if line == "" {
+			continue
+		}
+
+		if strings.HasPrefix(line, "#") {
+			if pendingComment < 0 {
+				pendingComment = i
+			}
+
+			continue
+		}
+
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			pendingComment = -1
+
+			continue
+		}
+
+		if pendingComment >= 0 {
+			return pendingComment
+		}
+
+		return i
+	}
+
+	if pendingComment >= 0 {
+		return pendingComment
+	}
+
+	return len(lines)
+}
+
+func findTopLevelKey(lines []string, key string) int {
+	for i, line := range lines {
+		if strings.HasPrefix(line, key) {
+			return i
+		}
+	}
+
+	return -1
 }
 
 func (a *API) validateScenario(ctx context.Context, sc *scenario.Scenario) ([]string, compiler.Entrypoint) {
@@ -272,6 +818,20 @@ func (a *API) validateScenario(ctx context.Context, sc *scenario.Scenario) ([]st
 	return errs, ep
 }
 
+func (a *API) scenarioVersionFor(name string) string {
+	path, ok := a.scenarioPath(name)
+	if !ok {
+		return ""
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec // path built from validated scenario name
+	if err != nil {
+		return ""
+	}
+
+	return scenarioVersion(data)
+}
+
 func (a *API) buildScenarioDTO(
 	ctx context.Context,
 	name string,
@@ -286,6 +846,7 @@ func (a *API) buildScenarioDTO(
 
 	dto := scenarioDTO{
 		Name:       name,
+		Version:    a.scenarioVersionFor(name),
 		Entrypoint: entrypoint,
 		Vars:       a.varsDTO(ctx, sc.Vars, ep, &errs),
 		Steps:      make([]stepDTO, 0, len(sc.Steps)),
@@ -295,9 +856,10 @@ func (a *API) buildScenarioDTO(
 		step := &sc.Steps[i]
 
 		dto.Steps = append(dto.Steps, stepDTO{
-			Name: step.Name,
-			Line: step.Line,
-			Vars: a.varsDTO(ctx, step.Vars, ep, &errs),
+			Name:   step.Name,
+			Line:   step.Line,
+			Script: step.Script,
+			Vars:   a.varsDTO(ctx, step.Vars, ep, &errs),
 		})
 	}
 
@@ -334,17 +896,69 @@ func (a *API) varsDTO(
 		}
 
 		out = append(out, varDTO{
-			Name:      v.Name,
-			Value:     value,
-			Type:      string(v.Type),
-			FormType:  v.FormType(),
-			Comment:   comment,
-			Generator: v.IsGenerator(),
-			Line:      v.Line,
+			Name:       v.Name,
+			Value:      value,
+			Expression: varExpression(v),
+			Type:       string(v.Type),
+			FormType:   v.FormType(),
+			Comment:    comment,
+			Generator:  v.IsGenerator(),
+			Line:       v.Line,
 		})
 	}
 
 	return out
+}
+
+func scenarioVersion(data []byte) string {
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:])
+}
+
+func varExpression(v *scenario.Var) string {
+	if !v.IsGenerator() {
+		return v.Literal
+	}
+
+	call, ok := v.Expr.(*script.Call)
+	if !ok {
+		return v.Literal
+	}
+
+	args := make([]string, 0, len(call.Args))
+	for _, arg := range call.Args {
+		args = append(args, quoteDSLString(arg))
+	}
+
+	return call.Name + "(" + strings.Join(args, ", ") + ")"
+}
+
+func quoteDSLString(value string) string {
+	var sb strings.Builder
+
+	sb.WriteByte('"')
+
+	for i := range len(value) {
+		switch value[i] {
+		case '\\':
+			sb.WriteString(`\\`)
+		case '"':
+			sb.WriteString(`\"`)
+		case '\n':
+			sb.WriteString(`\n`)
+		case '\r':
+			sb.WriteString(`\r`)
+		case '\t':
+			sb.WriteString(`\t`)
+		default:
+			sb.WriteByte(value[i])
+		}
+	}
+
+	sb.WriteByte('"')
+
+	return sb.String()
 }
 
 func (a *API) evalGenerator(ctx context.Context, v *scenario.Var, ep compiler.Entrypoint) (string, error) {
