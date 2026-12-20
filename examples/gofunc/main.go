@@ -15,6 +15,7 @@ func main() {
 	flag.StringVar(&opts.Listen, "listen", opts.Listen, "listen address of the web server")
 	flag.StringVar(&opts.ScenariosDir, "scenarios", opts.ScenariosDir, "scenarios directory")
 	flag.StringVar(&opts.LogsDir, "logs", opts.LogsDir, "run logs directory")
+	flag.BoolVar(&opts.OpenBrowser, "open", false, "open the web UI in the browser")
 	flag.Parse()
 
 	opts.Args = flag.Args()

@@ -15,6 +15,8 @@ type Options struct {
 	ScenariosDir string
 	LogsDir      string
 	ReqBin       string
+	OpenBrowser  bool
+	OpenURL      func(string) error
 	Args         []string
 	Stdin        io.Reader
 	Stdout       io.Writer

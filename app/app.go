@@ -10,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -365,6 +367,51 @@ func (a *App) runFnListCLI(args []string) error {
 	return nil
 }
 
+func browserURL(addr net.Addr) string {
+	host, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return "http://" + addr.String()
+	}
+
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+
+	return "http://" + net.JoinHostPort(host, port)
+}
+
+func openInBrowser(url string) error {
+	var (
+		name string
+		args []string
+	)
+
+	switch runtime.GOOS {
+	case "darwin":
+		name = "open"
+		args = []string{url}
+	case "windows":
+		name = "rundll32"
+		args = []string{"url.dll,FileProtocolHandler", url}
+	default:
+		name = "xdg-open"
+		args = []string{url}
+	}
+
+	cmd := exec.CommandContext(context.Background(), name, args...)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("app.openInBrowser: %w", err)
+	}
+
+	go func() {
+		if waitErr := cmd.Wait(); waitErr != nil {
+			slog.Warn("app.openInBrowser: wait", "error", waitErr)
+		}
+	}()
+
+	return nil
+}
+
 func (a *App) runServer() error {
 	if err := a.CheckDeps(); err != nil {
 		return fmt.Errorf("app.runServer: %w", err)
@@ -390,12 +437,30 @@ func (a *App) runServer() error {
 		errCh <- srv.Serve(ln)
 	}()
 
+	url := browserURL(ln.Addr())
+
 	slog.Info(
 		"app.runServer: listening",
+		"url", url,
 		"addr", ln.Addr().String(),
 		"scenarios", a.opts.ScenariosDir,
 		"logs", a.opts.LogsDir,
 	)
+
+	if _, err = fmt.Fprintf(a.opts.Stdout, "reqpad UI: %s\n", url); err != nil {
+		slog.Warn("app.runServer: write UI url", "error", err)
+	}
+
+	if a.opts.OpenBrowser {
+		openFn := a.opts.OpenURL
+		if openFn == nil {
+			openFn = openInBrowser
+		}
+
+		if err = openFn(url); err != nil {
+			slog.Warn("app.runServer: open browser", "url", url, "error", err)
+		}
+	}
 
 	select {
 	case err = <-errCh:

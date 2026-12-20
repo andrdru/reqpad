@@ -2,7 +2,7 @@
 
 Локальная утилита для ручного и полуавтоматического тестирования HTTP API: сценарии в YAML с DSL для скриптов, форма параметров и пошаговый прогон в веб-UI, импорт из `curl`, сохранение изменённых переменных обратно в сценарий.
 
-> **Быстрый запуск:** `./bin/reqpad -scenarios examples/scenarios -logs examples/logs` → http://127.0.0.1:8080 → сценарий `jsonplaceholder` → **Запустить**. Подробнее — [Быстрый запуск сценариев](#быстрый-запуск-сценариев).
+> **Быстрый запуск:** `./bin/reqpad -scenarios examples/scenarios -logs examples/logs` → http://127.0.0.1:8080 → сценарий `jsonplaceholder` → **Запустить**. Ссылка на UI печатается в лог при старте; флаг `-open` сразу открывает её в браузере. Подробнее — [Быстрый запуск сценариев](#быстрый-запуск-сценариев).
 
 ## Установка
 
@@ -32,10 +32,10 @@ make build                      # или: go build -o bin/reqpad ./cmd/reqpad
 
 Самый быстрый путь — готовый сценарий `jsonplaceholder` против публичного тестового API (нужен интернет, локальный сервер поднимать не надо):
 
-1. Запустите reqpad из каталога репозитория с примерами сценариев:
+1. Запустите reqpad из каталога репозитория с примерами сценариев (URL печатается в лог; добавьте `-open`, чтобы сразу открыть браузер):
 
    ```sh
-   ./bin/reqpad -scenarios examples/scenarios -logs examples/logs
+   ./bin/reqpad -scenarios examples/scenarios -logs examples/logs -open
    ```
 
    (после `go install`: `reqpad -scenarios examples/scenarios -logs examples/logs`).
@@ -101,6 +101,7 @@ go run ./examples/mockapi          # mock API на http://127.0.0.1:18080
 | `-listen` | `127.0.0.1:8080` | адрес веб-UI и API (только loopback) |
 | `-scenarios` | `./scenarios` | каталог YAML-сценариев |
 | `-logs` | `./logs` | каталог JSONL-логов прогонов |
+| `-open` | `false` | открыть веб-UI в браузере после старта |
 
 Каталоги задаются относительно текущего рабочего каталога. Примеры из репозитория запускаются с `-scenarios examples/scenarios -logs examples/logs`. Если `reqpad` установлен через `go install`, укажите `-scenarios` на свой каталог сценариев либо создайте сценарии в UI кнопками **Новый сценарий** / **Импорт из curl**; по умолчанию сценарии ищутся в `./scenarios`, логи пишутся в `./logs`.
 
