@@ -13,4 +13,4 @@ format:
 	gofmt -w . && goimports -w .
 
 run: build
-	./bin/reqpad -listen 127.0.0.1:8090
+	./bin/reqpad -listen 127.0.0.1:8090 -scenarios examples/scenarios -logs examples/logs

@@ -1,4 +1,4 @@
-entrypoint: ../examples/gofunc/run.sh
+entrypoint: ../gofunc/run.sh
 
 vars:
   APP_NAME: ReqPad

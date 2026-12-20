@@ -1,4 +1,4 @@
-entrypoint: ../examples/custom/run-custom.sh
+entrypoint: ../custom/run-custom.sh
 
 vars:
   API_URL: http://127.0.0.1:18080   # адрес тестового API (запустите examples/mockapi)
