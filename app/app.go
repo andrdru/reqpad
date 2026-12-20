@@ -1,0 +1,309 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/andrdru/reqpad/functions"
+)
+
+const (
+	subcommandFn     = "__fn"
+	subcommandFnList = "__fn-list"
+
+	readHeaderTimeout = 10 * time.Second
+	shutdownTimeout   = 5 * time.Second
+	stubPage          = "<!doctype html><html><head><title>reqpad</title></head><body><h1>reqpad</h1></body></html>"
+)
+
+// ErrAlreadyStarted signals a registration attempt after Run has started.
+var ErrAlreadyStarted = errors.New("app already started")
+
+// ErrMissingTool signals a missing external utility required for script execution.
+var ErrMissingTool = errors.New("missing required tool")
+
+// ErrUsage signals a malformed hidden subcommand invocation.
+var ErrUsage = errors.New("usage error")
+
+// App is the reqpad application: function registry, CLI subcommands and the web server.
+type App struct {
+	opts Options
+
+	mu       sync.Mutex
+	registry *functions.Registry
+	initErr  error
+	started  bool
+}
+
+// New creates an App with the builtin function registry.
+func New(opts Options) *App {
+	opts = opts.withDefaults()
+	registry := functions.NewRegistry()
+	initErr := registry.RegisterMap(functions.NewBuiltins(opts.builtinOptions()))
+
+	return &App{
+		opts:     opts,
+		registry: registry,
+		initErr:  initErr,
+	}
+}
+
+// Funcs registers a set of custom functions; it must be called before Run.
+func (a *App) Funcs(m functions.Map) error {
+	if err := a.initError(); err != nil {
+		return fmt.Errorf("app.Funcs: %w", err)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.started {
+		return fmt.Errorf("app.Funcs: %w", ErrAlreadyStarted)
+	}
+
+	if err := a.registry.RegisterMap(m); err != nil {
+		return fmt.Errorf("app.Funcs: %w", err)
+	}
+
+	return nil
+}
+
+// Func registers a single custom function; it must be called before Run.
+func (a *App) Func(name string, fn any) error {
+	if err := a.initError(); err != nil {
+		return fmt.Errorf("app.Func: %w", err)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.started {
+		return fmt.Errorf("app.Func: %w", ErrAlreadyStarted)
+	}
+
+	if err := a.registry.Register(name, fn); err != nil {
+		return fmt.Errorf("app.Func: %w", err)
+	}
+
+	return nil
+}
+
+// InvokeFn calls a registered function using the __fn protocol.
+func (a *App) InvokeFn(ctx context.Context, name string, args []string, stdin string) (string, error) {
+	if err := a.initError(); err != nil {
+		return "", err
+	}
+
+	out, err := a.registry.Invoke(ctx, name, args, stdin)
+	if err != nil {
+		return "", fmt.Errorf("app.InvokeFn: %w", err)
+	}
+
+	return out, nil
+}
+
+// FnListJSON returns the JSON description of the registry used by the __fn-list protocol.
+func (a *App) FnListJSON() ([]byte, error) {
+	if err := a.initError(); err != nil {
+		return nil, err
+	}
+
+	data, err := json.Marshal(a.registry.List())
+	if err != nil {
+		return nil, fmt.Errorf("app.FnListJSON: %w", err)
+	}
+
+	return data, nil
+}
+
+// CheckDeps verifies that bash, curl and jq are available in PATH.
+func (a *App) CheckDeps() error {
+	tools := []string{"bash", "curl", "jq"}
+
+	missing := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if _, err := a.opts.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+
+	if len(missing) > 0 {
+		return fmt.Errorf("app.CheckDeps: %w: %s", ErrMissingTool, strings.Join(missing, ", "))
+	}
+
+	return nil
+}
+
+// Handler returns the HTTP handler of the web UI and API.
+func (*App) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", handleStub)
+
+	return mux
+}
+
+// Run dispatches hidden subcommands or starts the web server until interrupted.
+func (a *App) Run() error {
+	if err := a.initError(); err != nil {
+		return fmt.Errorf("app.Run: %w", err)
+	}
+
+	if err := a.markStarted(); err != nil {
+		return err
+	}
+
+	args := a.opts.Args
+	if args == nil {
+		args = os.Args[1:]
+	}
+
+	if len(args) > 0 {
+		switch args[0] {
+		case subcommandFn:
+			return a.runFnCLI(args[1:])
+		case subcommandFnList:
+			return a.runFnListCLI(args[1:])
+		}
+	}
+
+	return a.runServer()
+}
+
+func (a *App) markStarted() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.started {
+		return fmt.Errorf("app.Run: %w", ErrAlreadyStarted)
+	}
+
+	a.started = true
+
+	return nil
+}
+
+func (a *App) initError() error {
+	if a.initErr != nil {
+		return fmt.Errorf("app.New: %w", a.initErr)
+	}
+
+	return nil
+}
+
+func handleStub(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+	if _, err := io.WriteString(w, stubPage); err != nil {
+		slog.Error("app.handleStub: write response", "error", err)
+	}
+}
+
+func (a *App) runFnCLI(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("app.runFnCLI: %w: __fn requires a function name", ErrUsage)
+	}
+
+	name := args[0]
+
+	stdin := ""
+
+	if a.registry.AcceptsStdin(name) {
+		data, err := io.ReadAll(a.opts.Stdin)
+		if err != nil {
+			return fmt.Errorf("app.runFnCLI: %w", err)
+		}
+
+		stdin = string(data)
+	}
+
+	out, err := a.InvokeFn(context.Background(), name, args[1:], stdin)
+	if err != nil {
+		return fmt.Errorf("app.runFnCLI: %w", err)
+	}
+
+	if _, err := io.WriteString(a.opts.Stdout, out); err != nil {
+		return fmt.Errorf("app.runFnCLI: %w", err)
+	}
+
+	return nil
+}
+
+func (a *App) runFnListCLI(args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("app.runFnListCLI: %w: __fn-list takes no arguments", ErrUsage)
+	}
+
+	data, err := a.FnListJSON()
+	if err != nil {
+		return fmt.Errorf("app.runFnListCLI: %w", err)
+	}
+
+	if _, err := fmt.Fprintln(a.opts.Stdout, string(data)); err != nil {
+		return fmt.Errorf("app.runFnListCLI: %w", err)
+	}
+
+	return nil
+}
+
+func (a *App) runServer() error {
+	if err := a.CheckDeps(); err != nil {
+		return fmt.Errorf("app.runServer: %w", err)
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(context.Background(), "tcp", a.opts.Listen)
+	if err != nil {
+		return fmt.Errorf("app.runServer: %w", err)
+	}
+
+	srv := &http.Server{
+		Handler:           a.Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ln)
+	}()
+
+	slog.Info("app.runServer: listening", "addr", ln.Addr().String())
+
+	select {
+	case err = <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("app.runServer: %w", err)
+		}
+
+		return nil
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	if err = srv.Shutdown(shutdownCtx); err != nil {
+		if closeErr := srv.Close(); closeErr != nil {
+			return fmt.Errorf("app.runServer: %w", errors.Join(err, closeErr))
+		}
+
+		return fmt.Errorf("app.runServer: %w", err)
+	}
+
+	return nil
+}
