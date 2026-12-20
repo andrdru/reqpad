@@ -1,5 +1,115 @@
 <!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>reqpad</title></head>
-<body><h1>reqpad</h1><p>UI placeholder</p></body>
+<html lang="ru" data-bs-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>reqpad</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563eb'/%3E%3Ctext x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='sans-serif'%3Er%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="bg-body-tertiary">
+<nav class="navbar bg-body border-bottom sticky-top">
+  <div class="container-fluid">
+    <span class="navbar-brand fw-bold mb-0">reqpad</span>
+    <div id="toast" class="alert alert-danger py-1 px-3 mb-0 d-none" role="status"></div>
+  </div>
+</nav>
+
+<div class="container-fluid">
+  <div class="row g-0">
+    <aside class="col-12 col-md-3 col-xl-2 border-end bg-body p-3 sidebar">
+      <div class="d-flex justify-content-between align-items-center text-secondary small text-uppercase mb-2">
+        <span>Сценарии</span>
+        <button id="btn-refresh" class="btn btn-outline-secondary btn-sm py-0 px-2" title="Обновить список">↻</button>
+      </div>
+      <div id="scenario-list" class="list-group mb-3"></div>
+      <div id="scenario-empty" class="small text-secondary mb-3 d-none">
+        Сценариев нет. Добавьте YAML в каталог <code>scenarios/</code> или импортируйте из curl.
+      </div>
+      <button id="btn-import" class="btn btn-primary w-100">Импорт из curl</button>
+    </aside>
+
+    <main class="col-12 col-md-9 col-xl-10 p-3 p-lg-4">
+      <div id="main-empty" class="alert alert-secondary d-none">
+        Сценариев пока нет. Создайте <code>scenarios/example.yaml</code> или импортируйте curl-команду.
+      </div>
+
+      <section id="view-scenario" class="d-none">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+          <div>
+            <h4 id="scenario-name" class="mb-1"></h4>
+            <div id="scenario-errors" class="alert alert-danger py-2 mb-0 d-none"></div>
+          </div>
+          <ul class="nav nav-pills">
+            <li class="nav-item"><button id="tab-run" class="nav-link active">Прогон</button></li>
+            <li class="nav-item"><button id="tab-logs" class="nav-link">Логи</button></li>
+          </ul>
+        </div>
+
+        <div id="tab-content-run">
+          <form id="vars-form" class="row g-2 mb-3" autocomplete="off"></form>
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <button id="btn-run" class="btn btn-primary" type="button">Запустить</button>
+            <button id="btn-cancel" class="btn btn-danger d-none" type="button">Отменить</button>
+            <span id="run-status" class="run-status small text-secondary"></span>
+          </div>
+          <div id="timeline" class="timeline"></div>
+        </div>
+
+        <div id="tab-content-logs" class="d-none">
+          <div class="row g-3">
+            <div class="col-12 col-lg-4 col-xl-3">
+              <div id="log-list" class="list-group"></div>
+            </div>
+            <div class="col-12 col-lg-8 col-xl-9">
+              <div class="d-flex justify-content-between align-items-center mb-2">
+                <span id="log-title" class="fw-semibold text-truncate"></span>
+                <label class="form-check-label small text-secondary d-inline-flex align-items-center gap-1">
+                  <input type="checkbox" id="log-raw-toggle" class="form-check-input mt-0"> сырой текст
+                </label>
+              </div>
+              <div id="log-timeline" class="timeline"></div>
+              <pre id="log-raw" class="raw d-none"></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-import" class="d-none">
+        <h4 class="mb-3">Импорт из curl</h4>
+        <label class="form-label fw-semibold" for="curl-input">Команда curl</label>
+        <textarea id="curl-input" class="form-control font-monospace mb-3" rows="6" placeholder="curl 'https://api.example.local/users' -H 'Idempotency-Key: ' ..."></textarea>
+        <div class="mb-3">
+          <button id="btn-parse-curl" class="btn btn-primary" type="button">Разобрать</button>
+        </div>
+
+        <div id="import-result" class="d-none">
+          <h5 class="mt-3">Поля</h5>
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle bg-body fields-table">
+              <thead class="table-light">
+                <tr><th>Поле</th><th>Значение</th><th>Переменная</th><th>Роль</th></tr>
+              </thead>
+              <tbody id="fields-body"></tbody>
+            </table>
+          </div>
+          <h5 class="mt-3">Сценарий</h5>
+          <textarea id="import-yaml" class="form-control font-monospace mb-3" rows="14"></textarea>
+          <div class="row g-2 align-items-end mb-4">
+            <div class="col-12 col-sm-6 col-lg-4">
+              <label class="form-label fw-semibold" for="import-name">Имя сценария</label>
+              <input id="import-name" class="form-control" type="text" placeholder="imported">
+            </div>
+            <div class="col-12 col-sm-auto">
+              <button id="btn-save-import" class="btn btn-primary" type="button">Сохранить сценарий</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
 </html>

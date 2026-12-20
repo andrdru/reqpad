@@ -1038,3 +1038,62 @@ func TestE2EFlow(t *testing.T) {
 		t.Fatalf("log = %d %s", status, logContent)
 	}
 }
+
+func TestRunEventsLastEventID(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+	ts.writeScenario("lsid", basicScenario)
+
+	var created struct {
+		RunID string `json:"run_id"`
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs", map[string]any{"scenario": "lsid"}, &created); status != http.StatusOK {
+		t.Fatalf("run create status = %d", status)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	firstResp, events := ts.openSSE(ctx, "/api/runs/"+created.RunID+"/events")
+
+	for ev := range events {
+		if ev.Event == "run_done" {
+			break
+		}
+	}
+
+	if cerr := firstResp.Body.Close(); cerr != nil {
+		t.Errorf("close first sse body: %v", cerr)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		ts.srv.URL+"/api/runs/"+created.RunID+"/events", http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+
+	req.Header.Set("Last-Event-ID", "1")
+
+	resp, err := ts.srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close body: %v", cerr)
+		}
+	}()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+
+	text := string(body)
+	if strings.Contains(text, "id: 0\n") || strings.Contains(text, "id: 1\n") || !strings.Contains(text, "event: run_done") {
+		t.Fatalf("unexpected replay with Last-Event-ID=1:\n%s", text)
+	}
+}

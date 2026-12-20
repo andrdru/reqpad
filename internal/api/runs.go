@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -359,17 +360,25 @@ func (a *API) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	streamLogReader(w, logFile, flusher)
+	startID := 0
+	if lastID, hasLast := parseLastEventID(r); hasLast {
+		startID = lastID + 1
+	}
+
+	streamLogReader(w, logFile, flusher, startID)
 }
 
 func (*API) streamRunEvents(w http.ResponseWriter, r *http.Request, rec *runRecord, flusher http.Flusher) {
 	from := 0
+	if lastID, ok := parseLastEventID(r); ok {
+		from = lastID + 1
+	}
 
 	for {
 		events, done, notify := rec.snapshot(from)
 
 		for _, ev := range events {
-			if err := writeSSEEvent(w, ev); err != nil {
+			if err := writeSSEEvent(w, ev, from); err != nil {
 				return
 			}
 
@@ -392,29 +401,49 @@ func (*API) streamRunEvents(w http.ResponseWriter, r *http.Request, rec *runReco
 	}
 }
 
-func writeSSEEvent(w http.ResponseWriter, ev engine.Event) error {
+func parseLastEventID(r *http.Request) (int, bool) {
+	raw := r.Header.Get("Last-Event-ID")
+	if raw == "" {
+		return 0, false
+	}
+
+	id, err := strconv.Atoi(raw)
+	if err != nil || id < 0 {
+		return 0, false
+	}
+
+	return id, true
+}
+
+func writeSSEEvent(w http.ResponseWriter, ev engine.Event, id int) error {
 	data, err := ev.JSON()
 	if err != nil {
 		return fmt.Errorf("api.writeSSEEvent: %w", err)
 	}
 
-	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type(), data); err != nil {
+	//nolint:gosec // event type is a validated protocol type, data is JSON-encoded
+	if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", id, ev.Type(), data); err != nil {
 		return fmt.Errorf("api.writeSSEEvent: %w", err)
 	}
 
 	return nil
 }
 
-func streamLogReader(w http.ResponseWriter, file *os.File, flusher http.Flusher) {
+func streamLogReader(w http.ResponseWriter, file *os.File, flusher http.Flusher, startID int) {
 	reader := bufio.NewReaderSize(file, logReadBufferSize)
+	id := 0
 
 	for {
 		line, readErr := reader.ReadBytes('\n')
 
 		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			if !streamLogLine(w, trimmed, flusher) {
-				return
+			if id >= startID {
+				if !streamLogLine(w, trimmed, flusher, id) {
+					return
+				}
 			}
+
+			id++
 		}
 
 		if readErr != nil {
@@ -423,13 +452,13 @@ func streamLogReader(w http.ResponseWriter, file *os.File, flusher http.Flusher)
 	}
 }
 
-func streamLogLine(w http.ResponseWriter, trimmed []byte, flusher http.Flusher) bool {
+func streamLogLine(w http.ResponseWriter, trimmed []byte, flusher http.Flusher, id int) bool {
 	ev, parseErr := parseLogEvent(trimmed)
 	if parseErr != nil {
 		return true
 	}
 
-	if writeErr := writeSSEEvent(w, ev); writeErr != nil {
+	if writeErr := writeSSEEvent(w, ev, id); writeErr != nil {
 		return false
 	}
 

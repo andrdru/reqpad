@@ -1,0 +1,809 @@
+(() => {
+  const EVENT_TYPES = [
+    'step_started', 'request', 'response', 'var_set', 'assert',
+    'step_done', 'persisted', 'vars_save_skipped', 'run_done',
+  ];
+
+  const MAX_LOG_LINES = 5000;
+
+  const state = {
+    viewToken: 0,
+    scenarios: [],
+    current: null,
+    currentName: null,
+    activeTab: 'run',
+    run: null,
+    eventSource: null,
+    logs: { list: [], active: null, text: '', token: 0 },
+    import: { roles: {}, fields: [], yaml: '', token: 0 },
+  };
+
+  const byId = (id) => document.getElementById(id);
+
+  function esc(value) {
+    return String(value ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+  }
+
+  let toastTimer = null;
+  function toast(message, ok = false) {
+    const node = byId('toast');
+    node.textContent = message;
+    node.className = 'alert py-1 px-3 mb-0 ' + (ok ? 'alert-success' : 'alert-danger');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => node.classList.add('d-none'), 4500);
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    let resp;
+    try {
+      resp = await fetch(path, opts);
+    } catch (err) {
+      throw new Error('Сеть: ' + err.message);
+    }
+    const text = await resp.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) { data = null; }
+    if (!resp.ok) {
+      let msg = (data && data.error) || (resp.status + ' ' + resp.statusText);
+      if (data && Array.isArray(data.errors) && data.errors.length) {
+        msg += ': ' + data.errors.join('; ');
+      }
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  async function fetchText(path) {
+    let resp;
+    try {
+      resp = await fetch(path);
+    } catch (err) {
+      throw new Error('Сеть: ' + err.message);
+    }
+    const text = await resp.text();
+    if (!resp.ok) {
+      let msg = resp.status + ' ' + resp.statusText;
+      try {
+        const data = JSON.parse(text);
+        if (data.error) msg = data.error;
+      } catch (
+        _
+      ) {
+        msg = resp.status + ' ' + resp.statusText;
+      }
+      throw new Error(msg);
+    }
+    return text;
+  }
+
+  async function loadScenarios(selectFirst = false) {
+    try {
+      const data = await api('GET', '/api/scenarios');
+      state.scenarios = data.scenarios || [];
+    } catch (err) {
+      toast(err.message);
+      state.scenarios = [];
+    }
+    if (state.currentName && !state.scenarios.some((item) => item.name === state.currentName)) {
+      state.currentName = null;
+      state.current = null;
+      closeEventSource();
+      byId('view-scenario').classList.add('d-none');
+      byId('vars-form').innerHTML = '';
+      byId('timeline').innerHTML = '';
+    }
+    renderScenarioList();
+    if (selectFirst && !state.currentName && state.scenarios.length) {
+      await selectScenario(state.scenarios[0].name);
+    }
+    const empty = state.scenarios.length === 0;
+    byId('scenario-empty').classList.toggle('d-none', !empty);
+    byId('main-empty').classList.toggle('d-none', !(empty && !state.currentName));
+  }
+
+  function renderScenarioList() {
+    const list = byId('scenario-list');
+    list.innerHTML = '';
+    for (const item of state.scenarios) {
+      const li = document.createElement('button');
+      li.type = 'button';
+      li.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center py-2';
+      li.dataset.scenario = item.name;
+      li.innerHTML = '<span class="text-truncate">' + esc(item.name) + '</span>' +
+        (item.errors && item.errors.length ? '<span class="badge text-bg-danger" title="' + esc(item.errors.join('\n')) + '">!</span>' : '');
+      if (item.name === state.currentName) li.classList.add('active');
+      li.addEventListener('click', () => selectScenario(item.name));
+      list.appendChild(li);
+    }
+  }
+
+  async function selectScenario(name) {
+    state.viewToken += 1;
+    state.currentName = name;
+    state.activeTab = 'run';
+    closeEventSource();
+    state.run = null;
+    state.logs = { list: [], active: null, text: '', token: 0 };
+    byId('log-list').innerHTML = '';
+    byId('log-title').textContent = '';
+    byId('log-timeline').innerHTML = '';
+    byId('log-raw').textContent = '';
+    byId('log-raw-toggle').checked = false;
+    byId('view-import').classList.add('d-none');
+    byId('view-scenario').classList.remove('d-none');
+    byId('main-empty').classList.add('d-none');
+    renderScenarioList();
+    switchTab('run');
+    await loadScenarioDetail();
+    clearRunUI();
+  }
+
+  async function loadScenarioDetail() {
+    const name = state.currentName;
+    const token = state.viewToken;
+    let detail;
+    try {
+      detail = await api('GET', '/api/scenarios/' + encodeURIComponent(name));
+    } catch (err) {
+      if (name !== state.currentName || token !== state.viewToken) return;
+      toast(err.message);
+      state.current = null;
+      byId('scenario-name').textContent = '';
+      byId('scenario-errors').classList.add('d-none');
+      byId('vars-form').innerHTML = '';
+      byId('view-scenario').classList.add('d-none');
+      return;
+    }
+    if (name !== state.currentName || token !== state.viewToken) return;
+    state.current = detail;
+    renderScenarioHeader();
+    renderVarsForm();
+  }
+
+  function renderScenarioHeader() {
+    byId('scenario-name').textContent = state.current.name;
+    const errors = state.current.errors || [];
+    const box = byId('scenario-errors');
+    if (errors.length) {
+      box.innerHTML = '<div>Ошибки валидации:</div><ul>' +
+        errors.map((e) => '<li>' + esc(e) + '</li>').join('') + '</ul>';
+      box.classList.remove('d-none');
+    } else {
+      box.classList.add('d-none');
+      box.innerHTML = '';
+    }
+  }
+
+  function renderVarsForm() {
+    const form = byId('vars-form');
+    form.innerHTML = '';
+    const vars = state.current.vars || [];
+    for (const v of vars) {
+      const col = document.createElement('div');
+      col.className = 'col-12 col-sm-6 col-xl-4';
+      const field = document.createElement('div');
+      field.className = 'card field h-100';
+      field.dataset.var = v.name;
+      const cardBody = document.createElement('div');
+      cardBody.className = 'card-body p-2 d-flex flex-column gap-2';
+
+      const label = document.createElement('label');
+      label.className = 'form-label small fw-semibold mb-0';
+      label.htmlFor = 'var-' + v.name;
+      label.innerHTML = esc(v.name) +
+        (v.comment ? ' <span class="text-secondary fw-normal d-block small">' + esc(v.comment) + '</span>' : '');
+      cardBody.appendChild(label);
+
+      const control = document.createElement('div');
+      control.className = 'd-flex align-items-center gap-2';
+
+      let input;
+      if (v.form_type === 'checkbox') {
+        input = document.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'form-check-input mt-0';
+        input.checked = v.value === 'true' || v.value === '1';
+      } else {
+        input = document.createElement('input');
+        input.type = v.form_type === 'number' ? 'number' : 'text';
+        input.className = 'form-control form-control-sm font-monospace';
+        input.value = v.value;
+        if (v.form_type === 'number') input.step = 'any';
+      }
+      input.id = 'var-' + v.name;
+      input.dataset.var = v.name;
+      input.dataset.formType = v.form_type;
+      control.appendChild(input);
+
+      if (v.generator) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-outline-secondary btn-sm';
+        btn.textContent = '↻';
+        btn.title = 'Перегенерировать';
+        btn.dataset.regen = v.name;
+        btn.addEventListener('click', () => regenerateVar(v.name));
+        control.appendChild(btn);
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'badge text-bg-warning unsaved-badge d-none';
+      badge.textContent = 'не сохранено';
+      control.appendChild(badge);
+
+      cardBody.appendChild(control);
+      field.appendChild(cardBody);
+      col.appendChild(field);
+      form.appendChild(col);
+    }
+  }
+
+  function setFieldValue(name, value) {
+    const field = document.querySelector('.field[data-var="' + cssEscape(name) + '"]');
+    if (!field) return;
+    const input = field.querySelector('input');
+    if (!input) return;
+    if (input.type === 'checkbox') {
+      input.checked = value === 'true' || value === '1';
+    } else {
+      input.value = value;
+    }
+  }
+
+  function markFieldUnsaved(name, unsaved) {
+    const field = document.querySelector('.field[data-var="' + cssEscape(name) + '"]');
+    if (!field) return;
+    field.classList.toggle('unsaved', unsaved);
+    const badge = field.querySelector('.unsaved-badge');
+    if (badge) badge.classList.toggle('d-none', !unsaved);
+  }
+
+  function cssEscape(value) {
+    if (window.CSS && CSS.escape) return CSS.escape(value);
+    return String(value).replace(/[\\"\n\r]/g, '\\$&');
+  }
+
+  async function regenerateVar(name) {
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    if (!scenarioName) return;
+    try {
+      const detail = await api('GET', '/api/scenarios/' + encodeURIComponent(scenarioName));
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      const v = (detail.vars || []).find((item) => item.name === name);
+      if (v) setFieldValue(name, v.value);
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    }
+  }
+
+  function collectVars() {
+    const vars = {};
+    document.querySelectorAll('#vars-form input[data-var]').forEach((input) => {
+      if (input.type === 'checkbox') {
+        vars[input.dataset.var] = input.checked ? 'true' : 'false';
+      } else {
+        vars[input.dataset.var] = input.value;
+      }
+    });
+    return vars;
+  }
+
+  function newRunState() {
+    return {
+      steps: new Map(), order: [], changed: new Map(), persisted: new Set(), skipped: new Set(),
+      initial: {}, topNames: new Set(), active: true, finished: false,
+    };
+  }
+
+  function ensureStep(run, name, line) {
+    let step = run.steps.get(name);
+    if (!step) {
+      step = { name, line, status: 'running', error: '', items: [] };
+      run.steps.set(name, step);
+      run.order.push(name);
+    }
+    if (line && !step.line) step.line = line;
+    return step;
+  }
+
+  function applyEvent(stepState, ev, live) {
+    if (ev.type === 'step_started') {
+      ensureStep(stepState, ev.step, ev.line);
+      return;
+    }
+    if (stepState.order.length === 0 && ev.step) {
+      ensureStep(stepState, ev.step, ev.line);
+    }
+    const targetName = ev.step || (stepState.order.length ? stepState.order[stepState.order.length - 1] : '$run');
+    const step = ensureStep(stepState, targetName, ev.line);
+
+    switch (ev.type) {
+      case 'request':
+        step.items.push({ type: 'request', line: ev.line, command: ev.command });
+        break;
+      case 'response':
+        step.items.push({ type: 'response', ev });
+        break;
+      case 'var_set':
+        step.items.push({ type: 'var_set', name: ev.name, value: ev.value, line: ev.line, top: ev.top });
+        if (live && ev.top && state.current) {
+          if (stepState.topNames.has(ev.name)) {
+            setFieldValue(ev.name, ev.value);
+            stepState.changed.set(ev.name, ev.value);
+            stepState.persisted.delete(ev.name);
+            markFieldUnsaved(ev.name, true);
+          }
+        }
+        break;
+      case 'assert':
+        step.items.push({ type: 'assert', passed: ev.passed, message: ev.message, line: ev.line });
+        break;
+      case 'persisted':
+        for (const name of ev.vars || []) {
+          stepState.changed.delete(name);
+          stepState.persisted.add(name);
+          if (live) markFieldUnsaved(name, false);
+        }
+        step.items.push({ type: 'note', kind: 'ok', text: 'Сохранено в файл: ' + (ev.vars || []).join(', ') });
+        break;
+      case 'vars_save_skipped':
+        for (const name of ev.vars || []) {
+          stepState.skipped.add(name);
+          if (live) markFieldUnsaved(name, true);
+        }
+        step.items.push({
+          type: 'note', kind: 'warn',
+          text: 'Не сохранено (файл изменён вручную): ' + (ev.vars || []).join(', '),
+        });
+        break;
+      case 'step_done':
+        step.status = ev.status;
+        step.error = ev.error || '';
+        break;
+      case 'run_done':
+        if (step.status === 'running') {
+          if (ev.status === 'success') step.status = 'done';
+          else if (ev.status === 'canceled') step.status = 'stopped';
+          else step.status = 'failed';
+        }
+        step.items.push({
+          type: 'note',
+          kind: ev.status === 'success' ? 'ok' : 'err',
+          text: 'Прогон завершён: ' + ev.status + (ev.error ? ' — ' + ev.error : ''),
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  function badgeClass(status) {
+    switch (status) {
+      case 'done': return 'text-bg-success';
+      case 'stopped': return 'text-bg-warning';
+      case 'failed': return 'text-bg-danger';
+      default: return 'text-bg-primary';
+    }
+  }
+
+  function renderTimeline(container, stepState, onlyStep) {
+    if (!stepState || stepState.order.length === 0) return;
+    const names = onlyStep ? [onlyStep] : stepState.order;
+    for (const name of names) {
+      if (!stepState.steps.has(name)) continue;
+      const step = stepState.steps.get(name);
+      const title = name === '$run' ? 'Прогон' : step.name;
+      const card = document.createElement('div');
+      card.className = 'card step-card status-' + step.status;
+      card.dataset.step = name;
+      card.dataset.status = step.status;
+
+      const head = document.createElement('div');
+      head.className = 'card-header step-header py-2 d-flex justify-content-between align-items-center fw-semibold';
+      head.innerHTML = '<span>' + esc(title) + (step.line ? ' <span class="step-line">(стр.' + esc(step.line) + ')</span>' : '') + '</span>' +
+        '<span class="badge ' + badgeClass(step.status) + '">' + esc(step.status) + '</span>';
+      card.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'card-body step-body p-3 d-flex flex-column gap-2';
+
+      for (const item of step.items) {
+        const block = document.createElement('div');
+        block.className = 'event-block';
+        if (item.type === 'request') {
+          block.innerHTML = '<div class="event-title">Запрос' + (item.line ? ' (стр. ' + esc(item.line) + ')' : '') + '</div>' +
+            '<pre>' + esc(item.command) + '</pre>';
+        } else if (item.type === 'response') {
+          const ev = item.ev;
+          if (ev.kind === 'curl') {
+            block.innerHTML = '<div class="event-title">Ответ curl — статус ' + esc(ev.status) + '</div>' +
+              '<pre>' + esc(ev.body || '') + '</pre>';
+          } else {
+            block.innerHTML = '<div class="event-title">Команда — exit ' + esc(ev.exit) + '</div>' +
+              '<pre>' + esc(ev.out || '') + '</pre>';
+          }
+        } else if (item.type === 'var_set') {
+          block.innerHTML = '<div class="event-title">Присваивание' + (item.top ? ' (сохраняется)' : ' (локально)') + '</div>' +
+            '<pre>' + esc(item.name) + ' = ' + esc(item.value) + '</pre>';
+        } else if (item.type === 'assert') {
+          block.classList.add(item.passed ? 'msg-ok' : 'msg-err');
+          block.innerHTML = '<div class="event-title">' + (item.passed ? '✓ Проверка пройдена' : '✗ Проверка провалена') + '</div>' +
+            '<pre>' + esc(item.message) + '</pre>';
+        } else if (item.type === 'note') {
+          block.classList.add('msg-' + (item.kind === 'ok' ? 'ok' : item.kind === 'warn' ? 'warn' : 'err'));
+          block.innerHTML = '<pre>' + esc(item.text) + '</pre>';
+        }
+        body.appendChild(block);
+      }
+
+      if (step.error) {
+        const errBlock = document.createElement('div');
+        errBlock.className = 'event-block msg-err';
+        errBlock.innerHTML = '<div class="event-title">Ошибка шага</div><pre>' + esc(step.error) + '</pre>';
+        body.appendChild(errBlock);
+      }
+
+      card.appendChild(body);
+      const existing = container.querySelector('.step-card[data-step="' + cssEscape(name) + '"]');
+      if (existing) {
+        existing.replaceWith(card);
+      } else {
+        container.appendChild(card);
+      }
+    }
+  }
+
+  function clearRunUI() {
+    byId('timeline').innerHTML = '';
+    byId('run-status').textContent = '';
+    byId('run-status').className = 'run-status small text-secondary';
+    byId('btn-cancel').classList.add('d-none');
+    byId('btn-run').disabled = false;
+    document.querySelectorAll('.field').forEach((f) => {
+      f.classList.remove('unsaved');
+      const b = f.querySelector('.unsaved-badge');
+      if (b) b.classList.add('d-none');
+    });
+  }
+
+  function closeEventSource() {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+  }
+
+  async function startRun() {
+    if (!state.currentName) return;
+    closeEventSource();
+    clearRunUI();
+    const run = newRunState();
+    run.initial = collectVars();
+    run.topNames = new Set((state.current ? state.current.vars || [] : []).map((v) => v.name));
+    const runToken = state.viewToken;
+    state.run = run;
+    byId('btn-run').disabled = true;
+    byId('run-status').textContent = 'Запуск...';
+    byId('run-status').className = 'run-status small text-secondary';
+
+    let runId;
+    try {
+      const resp = await api('POST', '/api/runs', { scenario: state.currentName, vars: collectVars() });
+      runId = resp.run_id;
+    } catch (err) {
+      byId('btn-run').disabled = false;
+      byId('run-status').textContent = 'Ошибка запуска';
+      byId('run-status').className = 'run-status small text-danger';
+      toast(err.message);
+      return;
+    }
+
+    if (runToken !== state.viewToken || !state.currentName) {
+      try {
+        await api('POST', '/api/runs/' + encodeURIComponent(runId) + '/cancel', undefined);
+      } catch (_) { }
+      byId('btn-run').disabled = false;
+      byId('run-status').textContent = '';
+      return;
+    }
+
+    run.runId = runId;
+    byId('btn-cancel').classList.remove('d-none');
+    byId('btn-cancel').disabled = false;
+    byId('run-status').textContent = 'Выполняется...';
+
+    const source = new EventSource('/api/runs/' + encodeURIComponent(runId) + '/events');
+    state.eventSource = source;
+    let reconnectErrors = 0;
+
+    source.onopen = () => { reconnectErrors = 0; };
+
+    for (const type of EVENT_TYPES) {
+      source.addEventListener(type, (msg) => {
+        let ev;
+        try { ev = JSON.parse(msg.data); } catch (_) { return; }
+        ev.type = type;
+        applyEvent(run, ev, true);
+        const changedStep = ev.step || (run.order.length ? run.order[run.order.length - 1] : '$run');
+        renderTimeline(byId('timeline'), run, changedStep);
+        if (type === 'run_done') {
+          run.finished = true;
+          run.active = false;
+          closeEventSource();
+          byId('btn-run').disabled = false;
+          byId('btn-cancel').classList.add('d-none');
+          if (ev.status === 'success') {
+            byId('run-status').textContent = 'Готово: success';
+            byId('run-status').className = 'run-status small text-success';
+            for (const name of [...run.changed.keys()]) {
+              if (!run.skipped.has(name)) {
+                markFieldUnsaved(name, false);
+                run.changed.delete(name);
+              }
+            }
+          } else if (ev.status === 'canceled') {
+            byId('run-status').textContent = 'Отменено';
+            byId('run-status').className = 'run-status small text-secondary';
+            for (const name of run.changed.keys()) markFieldUnsaved(name, true);
+          } else {
+            byId('run-status').textContent = 'Ошибка: ' + (ev.error || ev.status);
+            byId('run-status').className = 'run-status small text-danger';
+            for (const name of run.changed.keys()) markFieldUnsaved(name, true);
+          }
+        }
+      });
+    }
+
+    source.onerror = () => {
+      if (run.finished) return;
+      reconnectErrors += 1;
+      if (source.readyState === EventSource.CLOSED || reconnectErrors >= 3) {
+        run.finished = true;
+        run.active = false;
+        closeEventSource();
+        byId('btn-run').disabled = false;
+        byId('btn-cancel').classList.add('d-none');
+        if (byId('run-status').textContent === 'Выполняется...') {
+          byId('run-status').textContent = 'Соединение потеряно';
+          byId('run-status').className = 'run-status small text-danger';
+        }
+      }
+    };
+  }
+
+  async function cancelRun() {
+    if (!state.run || !state.run.runId || !state.run.active) return;
+    byId('btn-cancel').disabled = true;
+    try {
+      await api('POST', '/api/runs/' + encodeURIComponent(state.run.runId) + '/cancel', undefined);
+      if (state.run && !state.run.finished) byId('run-status').textContent = 'Отмена...';
+    } catch (err) {
+      toast(err.message);
+      byId('btn-cancel').disabled = false;
+    }
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    byId('tab-run').classList.toggle('active', tab === 'run');
+    byId('tab-logs').classList.toggle('active', tab === 'logs');
+    byId('tab-content-run').classList.toggle('d-none', tab !== 'run');
+    byId('tab-content-logs').classList.toggle('d-none', tab !== 'logs');
+    if (tab === 'logs') loadLogs();
+  }
+
+  async function loadLogs() {
+    if (!state.currentName) return;
+    const name = state.currentName;
+    const token = state.viewToken;
+    let data = { logs: [] };
+    try {
+      data = await api('GET', '/api/scenarios/' + encodeURIComponent(name) + '/logs');
+    } catch (err) {
+      if (name === state.currentName && token === state.viewToken) toast(err.message);
+    }
+    if (name !== state.currentName || token !== state.viewToken || !state.currentName) return;
+    state.logs.list = data.logs || [];
+    renderLogList();
+    const list = state.logs.list;
+    if (list.length === 0) {
+      state.logs.active = null;
+      byId('log-title').textContent = 'Логов пока нет';
+      byId('log-timeline').innerHTML = '';
+      byId('log-raw').textContent = '';
+      return;
+    }
+    const keep = list.find((item) => item.file === state.logs.active);
+    const target = keep || list[0];
+    if (target) await selectLog(target.file);
+  }
+
+  function renderLogList() {
+    const list = byId('log-list');
+    list.innerHTML = '';
+    if (state.logs.list.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'text-secondary small';
+      empty.textContent = 'Логов пока нет';
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of state.logs.list) {
+      const li = document.createElement('button');
+      li.type = 'button';
+      li.className = 'list-group-item list-group-item-action log-item text-start';
+      li.dataset.file = item.file;
+      if (item.file === state.logs.active) li.classList.add('active');
+      const badgeStatus = item.status === 'success' ? 'done' : item.status === 'canceled' ? 'stopped' : item.status;
+      li.innerHTML = '<div class="text-truncate small fw-semibold">' + esc(item.file) + '</div>' +
+        '<div class="small text-secondary mt-1"><span class="badge ' + badgeClass(badgeStatus) + '">' +
+        esc(item.status) + '</span> ' + esc(item.time) + '</div>';
+      li.addEventListener('click', () => selectLog(item.file));
+      list.appendChild(li);
+    }
+  }
+
+  async function selectLog(file) {
+    state.logs.token += 1;
+    const token = state.logs.token;
+    state.logs.active = file;
+    renderLogList();
+    byId('log-title').textContent = file;
+    byId('log-timeline').innerHTML = '';
+    byId('log-raw').textContent = '';
+    let text;
+    try {
+      text = await fetchText('/api/scenarios/' + encodeURIComponent(state.currentName) +
+        '/logs/' + encodeURIComponent(file));
+    } catch (err) {
+      if (token === state.logs.token) toast(err.message);
+      return;
+    }
+    if (token !== state.logs.token || !state.currentName) return;
+    const allLines = text.split('\n').filter((line) => line.trim());
+    const truncated = allLines.length > MAX_LOG_LINES;
+    const lines = truncated ? allLines.slice(-MAX_LOG_LINES) : allLines;
+    state.logs.text = lines.join('\n');
+    const logState = newRunState();
+    logState.active = false;
+    for (const line of lines) {
+      let ev;
+      try { ev = JSON.parse(line); } catch (_) { continue; }
+      applyEvent(logState, ev, false);
+    }
+    renderTimeline(byId('log-timeline'), logState);
+    byId('log-raw').textContent = (truncated
+      ? '// показаны последние ' + MAX_LOG_LINES + ' из ' + allLines.length + ' строк\n' : '') +
+      state.logs.text;
+    applyLogViewMode();
+  }
+
+  function applyLogViewMode() {
+    const raw = byId('log-raw-toggle').checked;
+    byId('log-timeline').classList.toggle('d-none', raw);
+    byId('log-raw').classList.toggle('d-none', !raw);
+  }
+
+  function showImport() {
+    state.viewToken += 1;
+    closeEventSource();
+    byId('view-scenario').classList.add('d-none');
+    byId('main-empty').classList.add('d-none');
+    byId('view-import').classList.remove('d-none');
+    document.querySelectorAll('#scenario-list .list-group-item').forEach((li) => li.classList.remove('active'));
+  }
+
+  async function parseCurl(resetRoles) {
+    const curl = byId('curl-input').value.trim();
+    if (!curl) {
+      toast('Вставьте команду curl');
+      return false;
+    }
+    state.import.token += 1;
+    const token = state.import.token;
+    const viewToken = state.viewToken;
+    if (resetRoles) {
+      state.import.roles = {};
+      byId('import-result').classList.add('d-none');
+      byId('import-name').value = '';
+    }
+    try {
+      const resp = await api('POST', '/api/import/curl', { curl, roles: state.import.roles });
+      if (token !== state.import.token || viewToken !== state.viewToken) return false;
+      state.import.fields = resp.fields || [];
+      state.import.yaml = resp.yaml || '';
+      renderImportResult();
+      return true;
+    } catch (err) {
+      if (token === state.import.token && viewToken === state.viewToken) toast(err.message);
+      return false;
+    }
+  }
+
+  function renderImportResult() {
+    byId('import-result').classList.remove('d-none');
+    const body = byId('fields-body');
+    body.innerHTML = '';
+    const roleLabels = { hardcode: 'хардкод', input: 'ввод', random: 'рандом' };
+    for (const field of state.import.fields) {
+      const tr = document.createElement('tr');
+      tr.dataset.field = field.id;
+      tr.innerHTML = '<td title="' + esc(field.hint || '') + '"><code>' + esc(field.name) + '</code></td>' +
+        '<td><code>' + esc(field.value) + '</code></td>' +
+        '<td><code>' + esc(field.var_name) + '</code></td>';
+
+      const td = document.createElement('td');
+      const select = document.createElement('select');
+      select.className = 'form-select form-select-sm';
+      select.dataset.field = field.id;
+      for (const role of ['hardcode', 'input', 'random']) {
+        const opt = document.createElement('option');
+        opt.value = role;
+        opt.textContent = roleLabels[role];
+        if (role === field.role) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', async () => {
+        const previous = field.role;
+        state.import.roles[field.id] = select.value;
+        const ok = await parseCurl(false);
+        if (!ok) {
+          select.value = previous;
+          delete state.import.roles[field.id];
+        }
+      });
+      td.appendChild(select);
+      tr.appendChild(td);
+      body.appendChild(tr);
+    }
+    byId('import-yaml').value = state.import.yaml;
+  }
+
+  async function saveImport() {
+    const name = byId('import-name').value.trim();
+    const yaml = byId('import-yaml').value;
+    if (!name) {
+      toast('Укажите имя сценария');
+      return;
+    }
+    try {
+      await api('POST', '/api/scenarios', { name, yaml });
+      toast('Сценарий сохранён: ' + name, true);
+      await loadScenarios();
+      byId('view-import').classList.add('d-none');
+      await selectScenario(name);
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  function init() {
+    byId('btn-refresh').addEventListener('click', () => loadScenarios());
+    byId('btn-import').addEventListener('click', showImport);
+    byId('tab-run').addEventListener('click', () => switchTab('run'));
+    byId('tab-logs').addEventListener('click', () => switchTab('logs'));
+    byId('btn-run').addEventListener('click', startRun);
+    byId('vars-form').addEventListener('submit', (event) => event.preventDefault());
+    byId('btn-cancel').addEventListener('click', cancelRun);
+    byId('log-raw-toggle').addEventListener('change', applyLogViewMode);
+    byId('btn-parse-curl').addEventListener('click', () => parseCurl(true));
+    byId('btn-save-import').addEventListener('click', saveImport);
+    loadScenarios(true);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

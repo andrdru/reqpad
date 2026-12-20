@@ -1,0 +1,39 @@
+body { min-height: 100vh; }
+.navbar-brand { letter-spacing: .02em; }
+.sidebar { min-height: calc(100vh - 57px); }
+
+.field { height: 100%; }
+.field.unsaved { border-color: var(--bs-warning-border-subtle, #ffc107) !important; background: var(--bs-warning-bg-subtle) !important; }
+
+.timeline { display: flex; flex-direction: column; gap: .75rem; }
+.step-card { overflow: hidden; }
+.step-card.status-running { border-left: 4px solid var(--bs-primary); }
+.step-card.status-done { border-left: 4px solid var(--bs-success); }
+.step-card.status-stopped { border-left: 4px solid var(--bs-warning); }
+.step-card.status-failed { border-left: 4px solid var(--bs-danger); }
+
+.step-header { background: var(--bs-tertiary-bg); }
+.step-line { color: var(--bs-secondary-color); font-weight: 400; font-size: .85em; }
+
+.event-block { border: 1px solid var(--bs-border-color); border-radius: var(--bs-border-radius); padding: .5rem .65rem; background: var(--bs-body-bg); }
+.event-block pre {
+  margin: 0; padding: .5rem .65rem; background: var(--bs-tertiary-bg); border-radius: var(--bs-border-radius);
+  overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: .8rem; max-height: 320px;
+}
+.event-title { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--bs-secondary-color); margin-bottom: .25rem; }
+.event-block.msg-ok { border-color: var(--bs-success-border-subtle); background: var(--bs-success-bg-subtle); }
+.event-block.msg-warn { border-color: var(--bs-warning-border-subtle); background: var(--bs-warning-bg-subtle); }
+.event-block.msg-err { border-color: var(--bs-danger-border-subtle); background: var(--bs-danger-bg-subtle); }
+
+.raw {
+  padding: .75rem; background: var(--bs-tertiary-bg); border-radius: var(--bs-border-radius);
+  overflow-x: auto; font-size: .8rem; white-space: pre-wrap; word-break: break-word; max-height: 70vh;
+}
+
+.log-item { cursor: pointer; }
+.log-item.active { background: var(--bs-primary-bg-subtle); border-color: var(--bs-primary); }
+.fields-table td code { word-break: break-all; }
+
+@media (max-width: 767.98px) {
+  .sidebar { min-height: auto; border-bottom: 1px solid var(--bs-border-color); }
+}

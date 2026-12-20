@@ -2,3 +2,5 @@
 /examples/custom/reqpad-custom
 /.idea
 /.codegraph
+/examples/custom/bin/
+/logs/

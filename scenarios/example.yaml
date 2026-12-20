@@ -1,0 +1,37 @@
+entrypoint: ../examples/custom/run-custom.sh
+
+vars:
+  API_URL: http://127.0.0.1:18080   # адрес тестового API (запустите examples/mockapi)
+  COMPANY_ID: 12345                 # компания для запросов
+  USER_ID: 0                        # заполнится первым шагом
+  ORDER_ID: 0                       # заполнится вторым шагом
+  REQUEST_ID: RAND_UUID()           # генератор: значение показано в форме
+  X_CLIENT: reqpad                  # значение заголовка X-Client
+
+steps:
+  create_user:
+    vars:
+      IDEMPOTENCY: RAND_UUID()      # локально для шага, в файл не пишется
+    script: |
+      if USER_ID != 0 { break }
+      curl -X POST ${API_URL}/users \
+        -H "Content-Type: application/json" \
+        -H "X-Client: ${X_CLIENT}" \
+        -H "Idempotency-Key: ${IDEMPOTENCY}" \
+        -H "X-Request-Id: ${REQUEST_ID}" \
+        -H "X-Signature: ${HMAC_SHA256("demo-key", "create-user")}" \
+        -d '{"company_id": ${COMPANY_ID}, "username": "test"}'
+      assert STATUS == 201, "user not created"
+      USER_ID = JQ(".id")
+
+  create_order:
+    vars:
+      ORDER_IDEM: RAND_UUID()
+    script: |
+      curl -X POST ${API_URL}/orders \
+        -H "Content-Type: application/json" \
+        -H "X-Client: ${X_CLIENT}" \
+        -H "Idempotency-Key: ${ORDER_IDEM}" \
+        -d '{"user_id": ${USER_ID}, "company_id": ${COMPANY_ID}}'
+      assert STATUS == 201, "order not created"
+      ORDER_ID = JQ(".id")
