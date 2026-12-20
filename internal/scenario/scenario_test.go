@@ -750,7 +750,10 @@ func TestVarValueParsingFixes(t *testing.T) {
 func TestValidateReservedWords(t *testing.T) {
 	t.Parallel()
 
-	names := []string{"if", "else", "assert", "break", "fail", "exists", "contains", "matches", "true", "false", "STATUS", "HEADER"}
+	names := []string{
+		"if", "else", "assert", "break", "fail", "exists", "contains", "matches", "true", "false",
+		"STATUS", "HEADER", "REQ_BIN", "REQ_OUT", "REQ_STATUS", "PATH", "TMPDIR", "BASH_ENV", "req_val", "req_disp",
+	}
 
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {

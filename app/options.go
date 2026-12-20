@@ -11,25 +11,30 @@ import (
 
 // Options configures an App instance.
 type Options struct {
-	Listen   string
-	Args     []string
-	Stdin    io.Reader
-	Stdout   io.Writer
-	Now      func() time.Time
-	Rand     io.Reader
-	Getenv   func(string) (string, bool)
-	LookPath func(string) (string, error)
+	Listen       string
+	ScenariosDir string
+	LogsDir      string
+	ReqBin       string
+	Args         []string
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Now          func() time.Time
+	Rand         io.Reader
+	Getenv       func(string) (string, bool)
+	LookPath     func(string) (string, error)
 }
 
 // DefaultOptions returns options with the default listen address and system sources.
 func DefaultOptions() Options {
 	return Options{
-		Listen:   "127.0.0.1:8080",
-		Stdin:    os.Stdin,
-		Stdout:   os.Stdout,
-		Now:      time.Now,
-		Getenv:   os.LookupEnv,
-		LookPath: exec.LookPath,
+		Listen:       "127.0.0.1:8080",
+		ScenariosDir: "scenarios",
+		LogsDir:      "logs",
+		Stdin:        os.Stdin,
+		Stdout:       os.Stdout,
+		Now:          time.Now,
+		Getenv:       os.LookupEnv,
+		LookPath:     exec.LookPath,
 	}
 }
 
@@ -37,6 +42,14 @@ func (o Options) withDefaults() Options {
 	def := DefaultOptions()
 	if o.Listen == "" {
 		o.Listen = def.Listen
+	}
+
+	if o.ScenariosDir == "" {
+		o.ScenariosDir = def.ScenariosDir
+	}
+
+	if o.LogsDir == "" {
+		o.LogsDir = def.LogsDir
 	}
 
 	if o.Stdin == nil {

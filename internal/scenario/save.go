@@ -52,6 +52,7 @@ func SaveVars(sc *Scenario, changed map[string]string) error {
 	sort.Strings(names)
 
 	lines := strings.Split(string(data), "\n")
+	modified := false
 
 	for _, name := range names {
 		snap, ok := sc.Var(name)
@@ -74,6 +75,11 @@ func SaveVars(sc *Scenario, changed map[string]string) error {
 		}
 
 		lines[current.LineIndex] = current.Prefix + formatted + current.Suffix
+		modified = true
+	}
+
+	if !modified {
+		return nil
 	}
 
 	updated := strings.Join(lines, "\n")

@@ -11,12 +11,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/andrdru/reqpad/functions"
+	"github.com/andrdru/reqpad/internal/engine"
+	"github.com/andrdru/reqpad/internal/scenario"
 )
 
 const (
@@ -26,7 +30,15 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	shutdownTimeout   = 5 * time.Second
 	stubPage          = "<!doctype html><html><head><title>reqpad</title></head><body><h1>reqpad</h1></body></html>"
+	scenarioExt       = ".yaml"
 )
+
+var scenarioNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+type scenarioCacheEntry struct {
+	modTime time.Time
+	text    string
+}
 
 // ErrAlreadyStarted signals a registration attempt after Run has started.
 var ErrAlreadyStarted = errors.New("app already started")
@@ -39,12 +51,16 @@ var ErrUsage = errors.New("usage error")
 
 // App is the reqpad application: function registry, CLI subcommands and the web server.
 type App struct {
-	opts Options
+	opts   Options
+	runner *engine.Runner
 
 	mu       sync.Mutex
 	registry *functions.Registry
 	initErr  error
 	started  bool
+
+	scenariosMu sync.Mutex
+	scenarios   map[string]scenarioCacheEntry
 }
 
 // New creates an App with the builtin function registry.
@@ -53,10 +69,18 @@ func New(opts Options) *App {
 	registry := functions.NewRegistry()
 	initErr := registry.RegisterMap(functions.NewBuiltins(opts.builtinOptions()))
 
+	runner := engine.NewRunner(registry, engine.Options{
+		ReqBin:  opts.ReqBin,
+		LogsDir: opts.LogsDir,
+		Now:     opts.Now,
+	})
+
 	return &App{
-		opts:     opts,
-		registry: registry,
-		initErr:  initErr,
+		opts:      opts,
+		runner:    runner,
+		registry:  registry,
+		initErr:   initErr,
+		scenarios: make(map[string]scenarioCacheEntry),
 	}
 }
 
@@ -152,6 +176,78 @@ func (*App) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", handleStub)
 
 	return mux
+}
+
+// RunScenario loads the named scenario from the scenarios directory (reloading by mtime) and runs it.
+func (a *App) RunScenario(
+	ctx context.Context,
+	name string,
+	vars map[string]string,
+	onEvent func(engine.Event),
+) (engine.Result, error) {
+	if err := a.initError(); err != nil {
+		return engine.Result{}, err
+	}
+
+	if !scenarioNameRe.MatchString(name) {
+		return engine.Result{}, fmt.Errorf("app.RunScenario: %w: invalid scenario name %q", ErrUsage, name)
+	}
+
+	path := filepath.Join(a.opts.ScenariosDir, name+scenarioExt)
+
+	sc, err := a.loadScenario(path)
+	if err != nil {
+		return engine.Result{}, fmt.Errorf("app.RunScenario: %w", err)
+	}
+
+	res, err := a.runner.Run(ctx, sc, vars, onEvent)
+	if err != nil {
+		return res, fmt.Errorf("app.RunScenario: %w", err)
+	}
+
+	return res, nil
+}
+
+func (a *App) loadScenario(path string) (*scenario.Scenario, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("app.loadScenario: %w", err)
+	}
+
+	a.scenariosMu.Lock()
+	entry, ok := a.scenarios[path]
+	a.scenariosMu.Unlock()
+
+	if ok && entry.modTime.Equal(info.ModTime()) {
+		return parseScenarioText(entry.text, path)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("app.loadScenario: %w", err)
+	}
+
+	text := string(data)
+
+	sc, err := parseScenarioText(text, path)
+	if err != nil {
+		return nil, fmt.Errorf("app.loadScenario: %w", err)
+	}
+
+	a.scenariosMu.Lock()
+	a.scenarios[path] = scenarioCacheEntry{modTime: info.ModTime(), text: text}
+	a.scenariosMu.Unlock()
+
+	return sc, nil
+}
+
+func parseScenarioText(text, path string) (*scenario.Scenario, error) {
+	sc, err := scenario.Parse(text, path)
+	if err != nil {
+		return nil, fmt.Errorf("app.loadScenario: %w", err)
+	}
+
+	return sc, nil
 }
 
 // Run dispatches hidden subcommands or starts the web server until interrupted.
@@ -282,7 +378,12 @@ func (a *App) runServer() error {
 		errCh <- srv.Serve(ln)
 	}()
 
-	slog.Info("app.runServer: listening", "addr", ln.Addr().String())
+	slog.Info(
+		"app.runServer: listening",
+		"addr", ln.Addr().String(),
+		"scenarios", a.opts.ScenariosDir,
+		"logs", a.opts.LogsDir,
+	)
 
 	select {
 	case err = <-errCh:

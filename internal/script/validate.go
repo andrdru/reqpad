@@ -3,6 +3,7 @@ package script
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/andrdru/reqpad/functions"
 )
@@ -36,13 +37,30 @@ func IsBuiltinVar(name string) bool {
 	return ok
 }
 
+var reservedEnv = map[string]struct{}{
+	"PATH":     {},
+	"TMPDIR":   {},
+	"BASH_ENV": {},
+	"HOME":     {},
+	"IFS":      {},
+	"SHELL":    {},
+}
+
 // IsReservedWord reports whether name cannot be used as a scenario variable name.
 func IsReservedWord(name string) bool {
 	if _, ok := builtinVars[name]; ok {
 		return true
 	}
 
-	_, ok := reservedWords[name]
+	if _, ok := reservedWords[name]; ok {
+		return true
+	}
+
+	if strings.HasPrefix(name, "REQ_") || strings.HasPrefix(name, "req_") {
+		return true
+	}
+
+	_, ok := reservedEnv[name]
 
 	return ok
 }
@@ -61,13 +79,28 @@ func Validate(prog *Program, vars map[string]struct{}, reg *functions.Registry) 
 // ValidateAll checks the program and returns every validation error found.
 // A nil registry is treated as empty: all function calls are unknown.
 func ValidateAll(prog *Program, vars map[string]struct{}, reg *functions.Registry) []error {
+	return ValidateAllWithExtra(prog, vars, reg, nil)
+}
+
+// ValidateAllWithExtra is ValidateAll with additional function arities, e.g. from an entrypoint.
+func ValidateAllWithExtra(
+	prog *Program,
+	vars map[string]struct{},
+	reg *functions.Registry,
+	extra map[string]functions.Arity,
+) []error {
 	if prog == nil {
 		return []error{&ValidationError{Line: 0, Msg: "nil program"}}
 	}
 
+	arities := registryArities(reg)
+	for name, ar := range extra {
+		arities[name] = ar
+	}
+
 	v := &validator{
 		vars:      vars,
-		arities:   registryArities(reg),
+		arities:   arities,
 		allowRefs: true,
 	}
 
@@ -80,12 +113,22 @@ func ValidateAll(prog *Program, vars map[string]struct{}, reg *functions.Registr
 
 // ValidateExpr checks a standalone expression such as a var generator declaration.
 func ValidateExpr(expr Expr, reg *functions.Registry) error {
+	return ValidateExprWithExtra(expr, reg, nil)
+}
+
+// ValidateExprWithExtra is ValidateExpr with additional function arities, e.g. from an entrypoint.
+func ValidateExprWithExtra(expr Expr, reg *functions.Registry, extra map[string]functions.Arity) error {
 	if expr == nil {
 		return &ValidationError{Line: 0, Msg: "nil expression"}
 	}
 
+	arities := registryArities(reg)
+	for name, ar := range extra {
+		arities[name] = ar
+	}
+
 	v := &validator{
-		arities: registryArities(reg),
+		arities: arities,
 	}
 
 	v.expr(expr, false)
@@ -160,7 +203,7 @@ func (v *validator) cond(cond Cond) {
 
 		if c.Op == "matches" {
 			if lit, ok := c.Right.(*Literal); ok && lit.Kind == LiteralString {
-				if _, err := regexp.Compile(lit.Value); err != nil {
+				if _, err := regexp.CompilePOSIX(lit.Value); err != nil {
 					v.addf(c.Line, "invalid regexp %q: %v", lit.Value, err)
 				}
 			}

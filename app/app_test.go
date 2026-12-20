@@ -5,16 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/andrdru/reqpad/app"
 	"github.com/andrdru/reqpad/functions"
+	"github.com/andrdru/reqpad/internal/engine"
 )
 
 type zeroReader struct{}
@@ -370,4 +375,168 @@ func getPage(t *testing.T, srv *httptest.Server, path string) (status int, body 
 	}
 
 	return resp.StatusCode, buf.String()
+}
+
+func TestRunScenarioWiring(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	scenariosDir := filepath.Join(dir, "scenarios")
+	logsDir := filepath.Join(dir, "logs")
+
+	if werr := os.MkdirAll(scenariosDir, 0o755); werr != nil {
+		t.Fatalf("mkdir: %v", werr)
+	}
+
+	entry := `#!/usr/bin/env bash
+if [[ "$1" == "__fn-list" ]]; then
+  echo '{"MY_FN":{"min":0,"max":0}}'
+  exit 0
+fi
+if [[ "$1" == "__fn" ]]; then
+  printf 'orig'
+  exit 0
+fi
+exit 1
+`
+	entryPath := filepath.Join(scenariosDir, "entry.sh")
+	if err := os.WriteFile(entryPath, []byte(entry), 0o600); err != nil {
+		t.Fatalf("write entry: %v", err)
+	}
+
+	if err := os.Chmod(entryPath, 0o700); err != nil {
+		t.Fatalf("chmod entry: %v", err)
+	}
+
+	scenarioText := `entrypoint: ./entry.sh
+vars:
+  R: ""
+steps:
+  s:
+    script: |
+      R = MY_FN()
+      assert R == "orig", "bad value"
+`
+	path := filepath.Join(scenariosDir, "demo.yaml")
+	if werr := os.WriteFile(path, []byte(scenarioText), 0o600); werr != nil {
+		t.Fatalf("write scenario: %v", werr)
+	}
+
+	opts := testOptions()
+	opts.ScenariosDir = scenariosDir
+	opts.LogsDir = logsDir
+
+	a := app.New(opts)
+
+	res, err := a.RunScenario(context.Background(), "demo", nil, nil)
+	if err != nil {
+		t.Fatalf("RunScenario: %v", err)
+	}
+
+	if res.Status != engine.StatusSuccess {
+		t.Fatalf("result = %+v", res)
+	}
+
+	if _, statErr := os.Stat(res.LogPath); statErr != nil {
+		t.Fatalf("log not created: %v", statErr)
+	}
+
+	updated := strings.Replace(scenarioText, `assert R == "orig"`, `assert R == "other"`, 1)
+	if werr := os.WriteFile(path, []byte(updated), 0o600); werr != nil {
+		t.Fatalf("update scenario: %v", werr)
+	}
+
+	future := time.Now().Add(time.Hour)
+	if werr := os.Chtimes(path, future, future); werr != nil {
+		t.Fatalf("chtimes: %v", werr)
+	}
+
+	res, err = a.RunScenario(context.Background(), "demo", nil, nil)
+	if err != nil {
+		t.Fatalf("RunScenario after reload: %v", err)
+	}
+
+	if res.Status != engine.StatusFailed {
+		t.Fatalf("expected reloaded scenario failure, got %+v", res)
+	}
+}
+
+func TestRunScenarioValidation(t *testing.T) {
+	t.Parallel()
+
+	a := app.New(testOptions())
+
+	if _, err := a.RunScenario(context.Background(), "../bad", nil, nil); !errors.Is(err, app.ErrUsage) {
+		t.Fatalf("err = %v, want ErrUsage", err)
+	}
+
+	if _, err := a.RunScenario(context.Background(), "missing", nil, nil); err == nil {
+		t.Fatalf("expected missing scenario error")
+	}
+}
+
+func TestRunScenarioConcurrent(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	scenariosDir := filepath.Join(dir, "scenarios")
+	logsDir := filepath.Join(dir, "logs")
+
+	if werr := os.MkdirAll(scenariosDir, 0o755); werr != nil {
+		t.Fatalf("mkdir: %v", werr)
+	}
+
+	entry := "#!/usr/bin/env bash\nif [[ \"$1\" == \"__fn-list\" ]]; then echo '{}'; exit 0; fi\nexit 1\n"
+	entryPath := filepath.Join(scenariosDir, "noop.sh")
+	if werr := os.WriteFile(entryPath, []byte(entry), 0o600); werr != nil {
+		t.Fatalf("write entry: %v", werr)
+	}
+
+	if werr := os.Chmod(entryPath, 0o700); werr != nil {
+		t.Fatalf("chmod entry: %v", werr)
+	}
+
+	scenarioText := "entrypoint: ./noop.sh\nsteps:\n  s:\n    script: |\n      printf 'ok'\n      assert OUT == \"ok\", \"bad\"\n"
+	path := filepath.Join(scenariosDir, "conc.yaml")
+	if werr := os.WriteFile(path, []byte(scenarioText), 0o600); werr != nil {
+		t.Fatalf("write scenario: %v", werr)
+	}
+
+	opts := testOptions()
+	opts.ScenariosDir = scenariosDir
+	opts.LogsDir = logsDir
+
+	a := app.New(opts)
+
+	const workers = 2
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, workers)
+
+	for range workers {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			res, err := a.RunScenario(context.Background(), "conc", nil, nil)
+			if err != nil {
+				errs <- err
+
+				return
+			}
+
+			if res.Status != engine.StatusSuccess {
+				errs <- fmt.Errorf("status %q: %s", res.Status, res.Error)
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent RunScenario: %v", err)
+	}
 }

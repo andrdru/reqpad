@@ -124,11 +124,13 @@ func (i *If) StmtLine() int {
 
 // Subst is a ${...} substitution inside a command.
 type Subst struct {
-	Kind SubstKind
-	Name string
-	Args []string
-	Line int
-	Col  int
+	Kind  SubstKind
+	Name  string
+	Args  []string
+	Line  int
+	Col   int
+	Start int
+	End   int
 }
 
 // SubstKind distinguishes variable and function substitutions.

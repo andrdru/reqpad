@@ -11,6 +11,8 @@ import (
 func main() {
 	opts := app.DefaultOptions()
 	flag.StringVar(&opts.Listen, "listen", opts.Listen, "listen address of the web server")
+	flag.StringVar(&opts.ScenariosDir, "scenarios", opts.ScenariosDir, "scenarios directory")
+	flag.StringVar(&opts.LogsDir, "logs", opts.LogsDir, "run logs directory")
 	flag.Parse()
 
 	opts.Args = flag.Args()

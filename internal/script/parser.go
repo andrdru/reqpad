@@ -704,9 +704,11 @@ func parseSubstitutions(text string, startLine int) ([]Subst, error) {
 				return nil, err
 			}
 
-			substs = append(substs, subst)
-
 			consumed := substPrefixLen + endRel + 1
+			subst.Start = i
+			subst.End = i + consumed
+
+			substs = append(substs, subst)
 			col += consumed
 			i += consumed
 

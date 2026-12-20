@@ -12,6 +12,11 @@ import (
 // Validate checks scenario variables, steps and scripts against the function registry.
 // It returns all errors with file line numbers and fills Step.Program for valid scripts.
 func Validate(sc *Scenario, reg *functions.Registry) []error {
+	return ValidateWithExtra(sc, reg, nil)
+}
+
+// ValidateWithExtra is Validate with additional function arities, e.g. from an entrypoint.
+func ValidateWithExtra(sc *Scenario, reg *functions.Registry, extra map[string]functions.Arity) []error {
 	if sc == nil {
 		return []error{&script.ValidationError{Line: 0, Msg: "nil scenario"}}
 	}
@@ -37,7 +42,7 @@ func Validate(sc *Scenario, reg *functions.Registry) []error {
 
 		topVars[v.Name] = struct{}{}
 
-		if err := validateVarDecl(v, reg); err != nil {
+		if err := validateVarDecl(v, reg, extra); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -88,7 +93,7 @@ func Validate(sc *Scenario, reg *functions.Registry) []error {
 			stepVars[v.Name] = struct{}{}
 			scope[v.Name] = struct{}{}
 
-			if err := validateVarDecl(v, reg); err != nil {
+			if err := validateVarDecl(v, reg, extra); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -115,13 +120,13 @@ func Validate(sc *Scenario, reg *functions.Registry) []error {
 
 		step.Program = prog
 
-		errs = append(errs, script.ValidateAll(prog, scope, reg)...)
+		errs = append(errs, script.ValidateAllWithExtra(prog, scope, reg, extra)...)
 	}
 
 	return errs
 }
 
-func validateVarDecl(v *Var, reg *functions.Registry) error {
+func validateVarDecl(v *Var, reg *functions.Registry, extra map[string]functions.Arity) error {
 	if v.Kind != VarGenerator {
 		return nil
 	}
@@ -130,7 +135,7 @@ func validateVarDecl(v *Var, reg *functions.Registry) error {
 		return &script.ValidationError{Line: v.Line, Msg: fmt.Sprintf("empty generator expression for %q", v.Name)}
 	}
 
-	if err := script.ValidateExpr(v.Expr, reg); err != nil {
+	if err := script.ValidateExprWithExtra(v.Expr, reg, extra); err != nil {
 		return err
 	}
 
