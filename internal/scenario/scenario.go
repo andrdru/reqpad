@@ -65,10 +65,11 @@ const (
 type VarKind int
 
 const (
+	VarUnknown VarKind = 0
 	// VarLiteral is a constant scalar value.
-	VarLiteral VarKind = iota
+	VarLiteral VarKind = 1
 	// VarGenerator is a function call re-evaluated per run.
-	VarGenerator
+	VarGenerator VarKind = 2
 )
 
 // Var is a flat scenario variable declaration.

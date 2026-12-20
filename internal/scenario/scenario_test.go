@@ -752,7 +752,7 @@ func TestValidateReservedWords(t *testing.T) {
 
 	names := []string{
 		"if", "else", "assert", "break", "fail", "exists", "contains", "matches", "true", "false",
-		"STATUS", "HEADER", "REQ_BIN", "REQ_OUT", "REQ_STATUS", "PATH", "TMPDIR", "BASH_ENV", "req_val", "req_disp",
+		"STATUS", "HEADER", "REQ_BIN", "REQ_OUT", "REQ_STATUS", "PATH", "TMPDIR", "BASH_ENV", "req_val", "req_disp", "NOW", "RAND_UUID",
 	}
 
 	for _, name := range names {

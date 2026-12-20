@@ -37,6 +37,26 @@ func IsBuiltinVar(name string) bool {
 	return ok
 }
 
+var stdFuncNames = builtinNameSet()
+
+func builtinNameSet() map[string]struct{} {
+	names := functions.BuiltinNames()
+
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		set[name] = struct{}{}
+	}
+
+	return set
+}
+
+// IsStdFuncName reports whether name is a registered built-in function name.
+func IsStdFuncName(name string) bool {
+	_, ok := stdFuncNames[name]
+
+	return ok
+}
+
 var reservedEnv = map[string]struct{}{
 	"PATH":     {},
 	"TMPDIR":   {},
@@ -53,6 +73,10 @@ func IsReservedWord(name string) bool {
 	}
 
 	if _, ok := reservedWords[name]; ok {
+		return true
+	}
+
+	if IsStdFuncName(name) {
 		return true
 	}
 

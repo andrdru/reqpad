@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -54,6 +55,20 @@ func DefaultBuiltinOptions() BuiltinOptions {
 		Rand:   rand.Reader,
 		Getenv: os.LookupEnv,
 	}
+}
+
+// BuiltinNames returns the sorted names of built-in functions.
+func BuiltinNames() []string {
+	builtins := NewBuiltins(DefaultBuiltinOptions())
+
+	names := make([]string, 0, len(builtins))
+	for name := range builtins {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	return names
 }
 
 // Builtins returns the map of builtin functions with default sources.

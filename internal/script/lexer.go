@@ -8,14 +8,15 @@ import (
 type tokenKind int
 
 const (
-	tokEOF tokenKind = iota
-	tokIdent
-	tokNumber
-	tokString
-	tokLParen
-	tokRParen
-	tokComma
-	tokOp
+	tokUnknown tokenKind = 0
+	tokEOF     tokenKind = 1
+	tokIdent   tokenKind = 2
+	tokNumber  tokenKind = 3
+	tokString  tokenKind = 4
+	tokLParen  tokenKind = 5
+	tokRParen  tokenKind = 6
+	tokComma   tokenKind = 7
+	tokOp      tokenKind = 8
 )
 
 type token struct {

@@ -137,10 +137,11 @@ type Subst struct {
 type SubstKind int
 
 const (
+	SubstUnknown SubstKind = 0
 	// SubstVar is a ${NAME} variable substitution.
-	SubstVar SubstKind = iota
+	SubstVar SubstKind = 1
 	// SubstCall is a ${FUNC(args)} function call substitution.
-	SubstCall
+	SubstCall SubstKind = 2
 )
 
 // Expr is a value expression.
@@ -152,12 +153,13 @@ type Expr interface {
 type LiteralKind int
 
 const (
+	LiteralUnknown LiteralKind = 0
 	// LiteralString is a string literal.
-	LiteralString LiteralKind = iota
+	LiteralString LiteralKind = 1
 	// LiteralNumber is a numeric literal.
-	LiteralNumber
+	LiteralNumber LiteralKind = 2
 	// LiteralBool is a boolean literal.
-	LiteralBool
+	LiteralBool LiteralKind = 3
 )
 
 // Literal is a scalar constant.

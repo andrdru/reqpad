@@ -283,9 +283,10 @@ func (g *gen) ifStmt(s *script.If) error {
 type quoteState int
 
 const (
-	quoteNone quoteState = iota
-	quoteSingle
-	quoteDouble
+	quoteUnknown quoteState = 0
+	quoteNone    quoteState = 1
+	quoteSingle  quoteState = 2
+	quoteDouble  quoteState = 3
 )
 
 func (g *gen) command(s *script.Command) error {

@@ -131,6 +131,12 @@ func stripComment(line string, quote byte) (text string, nextQuote byte) {
 			continue
 		}
 
+		if ch == '\\' && i+1 < len(line) {
+			i++
+
+			continue
+		}
+
 		if ch == '"' || ch == '\'' {
 			quote = ch
 

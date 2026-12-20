@@ -127,17 +127,20 @@ func ValidateWithExtra(sc *Scenario, reg *functions.Registry, extra map[string]f
 }
 
 func validateVarDecl(v *Var, reg *functions.Registry, extra map[string]functions.Arity) error {
-	if v.Kind != VarGenerator {
+	switch v.Kind {
+	case VarLiteral:
 		return nil
-	}
+	case VarGenerator:
+		if v.Expr == nil {
+			return &script.ValidationError{Line: v.Line, Msg: fmt.Sprintf("empty generator expression for %q", v.Name)}
+		}
 
-	if v.Expr == nil {
-		return &script.ValidationError{Line: v.Line, Msg: fmt.Sprintf("empty generator expression for %q", v.Name)}
-	}
+		if err := script.ValidateExprWithExtra(v.Expr, reg, extra); err != nil {
+			return err
+		}
 
-	if err := script.ValidateExprWithExtra(v.Expr, reg, extra); err != nil {
-		return err
+		return nil
+	default:
+		return &script.ValidationError{Line: v.Line, Msg: fmt.Sprintf("unknown variable kind for %q", v.Name)}
 	}
-
-	return nil
 }

@@ -47,12 +47,13 @@ type Arity struct {
 type paramKind int
 
 const (
-	kindString paramKind = iota
-	kindInt
-	kindInt64
-	kindFloat64
-	kindBool
-	kindStrings
+	kindUnknown paramKind = 0
+	kindString  paramKind = 1
+	kindInt     paramKind = 2
+	kindInt64   paramKind = 3
+	kindFloat64 paramKind = 4
+	kindBool    paramKind = 5
+	kindStrings paramKind = 6
 )
 
 type signature struct {
