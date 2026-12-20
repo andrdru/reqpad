@@ -34,7 +34,7 @@ steps:
         -H "Idempotency-Key: ${IDEMPODENCY}" \
         -H "X-Request-Id: ${RAND_UUID()}" \
         -d '{"company_id": ${COMPANY_ID}, "username": "test"}'
-      assert STATUS == 201, "user not created"
+      assert "user created": STATUS == 201
       USER_ID = JQ(".id")
 
   create_order:
@@ -44,7 +44,7 @@ steps:
       curl -X POST ${API_URL}/orders \
         -H "Idempotency-Key: ${ORDER_IDEM}" \
         -d '{"user_id": ${USER_ID}, "company_id": ${COMPANY_ID}}'
-      assert STATUS == 201, "order not created"
+      assert "order created": STATUS == 201
       ORDER_ID = JQ(".id")
 `
 
@@ -97,7 +97,7 @@ func TestCompileCanonical(t *testing.T) {
 		"REQ_BODY",
 		"%{http_code}",
 		"req_emit_var_set 'USER_ID'",
-		"req_emit_assert 1 'user not created'",
+		"req_emit_assert 1 'user created'",
 		"req_emit_step_started 10",
 		"req_emit_step_done 'stopped'",
 		"req_emit_run_done success",
@@ -150,7 +150,7 @@ steps:
     script: |
       if A == 1 && B contains "x" || !exists A { break }
       if A matches "^[0-9]+$" { fail "bad" } else { fail "good" }
-      assert A != 2, "eq"
+      assert "eq": A != 2
 `
 	sc := parseScenario(t, text)
 	reg := testRegistry(t)

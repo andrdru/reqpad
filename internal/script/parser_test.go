@@ -16,7 +16,7 @@ curl -X POST ${API_URL}/users \
   -H "Idempotency-Key: ${IDEMPODENCY}" \
   -H "X-Request-Id: ${RAND_UUID()}" \
   -d '{"company_id": ${COMPANY_ID}, "username": "test"}'
-assert STATUS == 201, "user not created"
+assert "user created": STATUS == 201
 USER_ID = JQ(".id")
 `
 
@@ -105,7 +105,7 @@ func TestParseCanonical(t *testing.T) {
 		t.Fatalf("stmt 2 = %T, want *Assert", prog.Stmts[2])
 	}
 
-	if assertStmt.Message != "user not created" || assertStmt.Line != 8 {
+	if assertStmt.Name != "user created" || assertStmt.Line != 8 {
 		t.Fatalf("assert = %+v", assertStmt)
 	}
 
@@ -431,6 +431,29 @@ func TestParseFixesErrors(t *testing.T) {
 	}
 }
 
+func TestParseNamedAssert(t *testing.T) {
+	t.Parallel()
+
+	prog, err := script.Parse("assert \"HTTP 200\": STATUS == 200\nassert 'id': OUT contains \"x\"\n")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	if len(prog.Stmts) != 2 {
+		t.Fatalf("stmts = %d, want 2", len(prog.Stmts))
+	}
+
+	first, ok := prog.Stmts[0].(*script.Assert)
+	if !ok || first.Name != "HTTP 200" || first.Line != 1 {
+		t.Fatalf("first assert = %+v", prog.Stmts[0])
+	}
+
+	second, ok := prog.Stmts[1].(*script.Assert)
+	if !ok || second.Name != "id" || second.Line != 2 {
+		t.Fatalf("second assert = %+v", prog.Stmts[1])
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	t.Parallel()
 
@@ -441,9 +464,12 @@ func TestParseErrors(t *testing.T) {
 	}{
 		{name: "unterminated string expr", text: `X = "abc`, line: 1},
 		{name: "empty assignment", text: "X =", line: 1},
-		{name: "assert without comma", text: "assert A == 1", line: 1},
-		{name: "assert empty cond", text: `assert , "msg"`, line: 1},
-		{name: "assert non-string message", text: "assert A == 1, 42", line: 1},
+		{name: "assert without name", text: "assert A == 1", line: 1},
+		{name: "assert without colon", text: `assert "x" A == 1`, line: 1},
+		{name: "assert empty name", text: `assert "": A == 1`, line: 1},
+		{name: "assert empty condition", text: `assert "x":`, line: 1},
+		{name: "assert with message", text: `assert "x": A == 1, "msg"`, line: 1},
+		{name: "assert with non-string message", text: `assert "x": A == 1, 42`, line: 1},
 		{name: "fail without message", text: "fail", line: 1},
 		{name: "fail non-string", text: "fail 42", line: 1},
 		{name: "if without brace", text: "if A == 1 break", line: 1},

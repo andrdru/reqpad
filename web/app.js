@@ -438,7 +438,7 @@ steps:
         }
         break;
       case 'assert':
-        step.items.push({ type: 'assert', passed: ev.passed, message: ev.message, line: ev.line });
+        step.items.push({ type: 'assert', name: ev.name, passed: ev.passed, line: ev.line });
         break;
       case 'persisted':
         for (const name of ev.vars || []) {
@@ -529,8 +529,7 @@ steps:
             '<pre>' + esc(item.name) + ' = ' + esc(item.value) + '</pre>';
         } else if (item.type === 'assert') {
           block.classList.add(item.passed ? 'msg-ok' : 'msg-err');
-          block.innerHTML = '<div class="event-title">' + (item.passed ? '✓ Проверка пройдена' : '✗ Проверка провалена') + '</div>' +
-            '<pre>' + esc(item.message) + '</pre>';
+          block.innerHTML = '<div class="event-title">' + (item.passed ? '✓ ' : '✗ ') + esc(item.name || '') + '</div>';
         } else if (item.type === 'note') {
           block.classList.add('msg-' + (item.kind === 'ok' ? 'ok' : item.kind === 'warn' ? 'warn' : 'err'));
           block.innerHTML = '<pre>' + esc(item.text) + '</pre>';

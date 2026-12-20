@@ -1,0 +1,19 @@
+entrypoint: ../examples/gofunc/run.sh
+
+vars:
+  APP_NAME: ReqPad
+
+steps:
+  slugify:
+    vars:
+      SLUG: placeholder                           # локально для шага
+    script: |
+      SLUG = SLUGIFY("ReqPad Custom Function")
+      assert "SLUGIFY": SLUG == "reqpad-custom-function"
+
+  upper:
+    vars:
+      UPPER_NAME: placeholder
+    script: |
+      UPPER_NAME = UPPER("reqpad")
+      assert "UPPER": UPPER_NAME == "REQPAD"

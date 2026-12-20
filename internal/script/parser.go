@@ -294,29 +294,61 @@ func parseFail(text string, line int) (Stmt, error) {
 func parseAssert(text string, line int) (Stmt, error) {
 	rest := strings.TrimSpace(text[len("assert"):])
 
-	comma := findTopLevelComma(rest)
-	if comma < 0 {
-		return nil, &ParseError{Line: line, Msg: `assert requires a condition and a message: assert cond, "message"`}
+	name, after, ok, err := splitLeadingStringLiteral(rest, line)
+	if err != nil {
+		return nil, err
 	}
 
-	condText := strings.TrimSpace(rest[:comma])
-	msgText := strings.TrimSpace(rest[comma+1:])
+	if !ok || !strings.HasPrefix(after, ":") {
+		return nil, &ParseError{Line: line, Msg: `assert requires a name: assert "name": condition`}
+	}
 
-	if condText == "" {
+	if name == "" {
+		return nil, &ParseError{Line: line, Msg: "assert name is empty"}
+	}
+
+	body := strings.TrimSpace(after[1:])
+	if body == "" {
 		return nil, &ParseError{Line: line, Msg: "assert condition is empty"}
 	}
 
-	cond, err := parseCond(condText, line)
+	if findTopLevelComma(body) >= 0 {
+		return nil, &ParseError{Line: line, Msg: `assert does not take a message: assert "name": condition`}
+	}
+
+	cond, err := parseCond(body, line)
 	if err != nil {
 		return nil, err
 	}
 
-	msg, err := parseStringLiteral(msgText, line)
-	if err != nil {
-		return nil, err
+	return &Assert{Name: name, Cond: cond, Line: line}, nil
+}
+
+func splitLeadingStringLiteral(text string, line int) (value, rest string, ok bool, err error) {
+	if text == "" || (text[0] != '"' && text[0] != '\'') {
+		return "", "", false, nil
 	}
 
-	return &Assert{Cond: cond, Message: msg, Line: line}, nil
+	quote := text[0]
+
+	for i := 1; i < len(text); i++ {
+		if text[i] == '\\' {
+			i++
+
+			continue
+		}
+
+		if text[i] == quote {
+			literal, litErr := parseStringLiteral(text[:i+1], line)
+			if litErr != nil {
+				return "", "", false, litErr
+			}
+
+			return literal, strings.TrimSpace(text[i+1:]), true, nil
+		}
+	}
+
+	return "", "", false, nil
 }
 
 func parseStringLiteral(text string, line int) (string, error) {

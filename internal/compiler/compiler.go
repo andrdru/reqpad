@@ -240,10 +240,10 @@ func (g *gen) assert(s *script.Assert) error {
 	fmt.Fprintf(&g.steps, "  %s\n  req_crc=$?\n", cond)
 	g.writeConditionCheck()
 	g.steps.WriteString("  if (( req_crc == 0 )); then\n")
-	fmt.Fprintf(&g.steps, "    req_emit_assert 1 %s %d\n", shQuote(s.Message), s.Line)
+	fmt.Fprintf(&g.steps, "    req_emit_assert 1 %s %d\n", shQuote(s.Name), s.Line)
 	g.steps.WriteString("  else\n")
-	fmt.Fprintf(&g.steps, "    req_emit_assert 0 %s %d\n", shQuote(s.Message), s.Line)
-	fmt.Fprintf(&g.steps, "    req_step_fail %s\n", shQuote(s.Message))
+	fmt.Fprintf(&g.steps, "    req_emit_assert 0 %s %d\n", shQuote(s.Name), s.Line)
+	fmt.Fprintf(&g.steps, "    req_step_fail %s\n", shQuote(fmt.Sprintf("assertion %q failed", s.Name)))
 	g.steps.WriteString("    return 1\n  fi\n")
 
 	return nil
@@ -594,8 +594,8 @@ req_emit_assert() {
     passed=true
   fi
 
-  printf '{"type":"assert","step":"%s","passed":%s,"message":"%s","line":%s}\n' \
-    "$(req_json_esc "$REQ_STEP")" "$passed" "$(req_json_esc "$2")" "$3" >&3
+  printf '{"type":"assert","step":"%s","name":"%s","passed":%s,"line":%s}\n' \
+    "$(req_json_esc "$REQ_STEP")" "$(req_json_esc "$2")" "$passed" "$3" >&3
 }
 
 req_emit_run_done() {

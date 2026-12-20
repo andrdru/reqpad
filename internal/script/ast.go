@@ -76,11 +76,11 @@ func (a *Assign) StmtLine() int {
 	return a.Line
 }
 
-// Assert checks a condition and fails the run with a message on mismatch.
+// Assert checks a named condition and fails the run on mismatch.
 type Assert struct {
-	Cond    Cond
-	Message string
-	Line    int
+	Name string
+	Cond Cond
+	Line int
 }
 
 // StmtLine returns the statement line number.

@@ -222,7 +222,7 @@ steps:
         -H "X-Client: ${X_CLIENT}" \
         -H "Idempotency-Key: ${IDEMPODENCY}" \
         -d '{"company_id": ${COMPANY_ID}, "username": "test"}'
-      assert STATUS == 201, "user not created"
+      assert "user not created": STATUS == 201
       USER_ID = JQ(".id")
   create_order:
     vars:
@@ -232,9 +232,9 @@ steps:
         -H "Content-Type: application/json" \
         -H "Idempotency-Key: ${ORDER_IDEM}" \
         -d '{"user_id": ${USER_ID}, "company_id": ${COMPANY_ID}}'
-      assert STATUS == 201, "order not created"
+      assert "order not created": STATUS == 201
       ORDER_ID = JQ(".id")
-      assert ORDER_ID == 77, "bad order"
+      assert "bad order": ORDER_ID == 77
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -331,6 +331,88 @@ steps:
 	}
 }
 
+func TestRunNamedAssertEvents(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	scenariosDir := filepath.Join(dir, "scenarios")
+
+	okText := `steps:
+  s:
+    script: |
+      assert "HTTP 200": 1 == 1
+      assert "id поста": 1 == 1
+`
+	okPath := writeScenario(t, scenariosDir, "namedok", okText)
+	runner, _ := newTestRunner(t)
+
+	var events []engine.Event
+
+	res, err := runner.Run(context.Background(), loadScenario(t, okPath), nil, func(ev engine.Event) {
+		events = append(events, ev)
+	})
+	if err != nil || res.Status != engine.StatusSuccess {
+		t.Fatalf("success run = %+v, err=%v", res, err)
+	}
+
+	assertEvents := make([]engine.Event, 0, 2)
+	for _, ev := range events {
+		if ev.Type() == "assert" {
+			assertEvents = append(assertEvents, ev)
+		}
+	}
+
+	if len(assertEvents) != 2 {
+		t.Fatalf("assert events = %v", assertEvents)
+	}
+
+	if assertEvents[0]["name"] != "HTTP 200" || assertEvents[0]["passed"] != true {
+		t.Fatalf("first assert event = %v", assertEvents[0])
+	}
+
+	if assertEvents[1]["name"] != "id поста" || assertEvents[1]["passed"] != true {
+		t.Fatalf("second assert event = %v", assertEvents[1])
+	}
+
+	failText := `steps:
+  s:
+    script: |
+      assert "имя проверки": 1 == 2
+`
+	failPath := writeScenario(t, scenariosDir, "namedfail", failText)
+
+	events = nil
+
+	res, err = runner.Run(context.Background(), loadScenario(t, failPath), nil, func(ev engine.Event) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("Run fail: %v", err)
+	}
+
+	if res.Status != engine.StatusFailed || !strings.Contains(res.Error, `assertion "имя проверки" failed`) {
+		t.Fatalf("fail result = %+v", res)
+	}
+
+	found := false
+
+	for _, ev := range events {
+		if ev.Type() != "assert" {
+			continue
+		}
+
+		found = true
+
+		if ev["name"] != "имя проверки" || ev["passed"] != false {
+			t.Fatalf("fail assert event = %v", ev)
+		}
+	}
+
+	if !found {
+		t.Fatalf("no assert event in %v", eventTypes(events))
+	}
+}
+
 func TestRunAssertFailureNoPersist(t *testing.T) {
 	t.Parallel()
 
@@ -349,7 +431,7 @@ steps:
     script: |
       curl -X POST ${API_URL}/fail
       USER_ID = 99
-      assert STATUS == 201, "expected created"
+      assert "expected created": STATUS == 201
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -552,11 +634,11 @@ steps:
       IDEM: RAND_UUID()
     script: |
       curl ${API_URL}/a -H "Idempotency-Key: ${IDEM}" -H "X-A: ${RAND_UUID()}" -H "X-B: ${RAND_UUID()}"
-      assert HEADER("x-custom") == "hello", "header missing"
-      assert HEADER("X-Missing") == "", "missing header must be empty"
+      assert "header missing": HEADER("x-custom") == "hello"
+      assert "missing header must be empty": HEADER("X-Missing") == ""
       curl ${API_URL}/b -H "Idempotency-Key: ${IDEM}" -H "X-A: ${RAND_UUID()}"
-      assert STATUS == 201, "bad status"
-      assert OUT == "{\"ok\":true}", "bad body"
+      assert "bad status": STATUS == 201
+      assert "bad body": OUT == "{\"ok\":true}"
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -610,18 +692,18 @@ steps:
       LOCAL: init
     script: |
       printf 'abc'
-      assert OUT == "abc", "out mismatch"
-      assert EXIT == 0, "exit mismatch"
-      assert A > 9, "numeric compare failed"
-      assert A == 10, "numeric eq failed"
-      assert B contains "ell", "contains failed"
-      assert B matches "^h.*o$", "matches failed"
-      assert exists A && ! A == 9, "exists failed"
-      assert FLAG == "true", "bool string compare"
+      assert "out mismatch": OUT == "abc"
+      assert "exit mismatch": EXIT == 0
+      assert "numeric compare failed": A > 9
+      assert "numeric eq failed": A == 10
+      assert "contains failed": B contains "ell"
+      assert "matches failed": B matches "^h.*o$"
+      assert "exists failed": exists A && ! A == 9
+      assert "bool string compare": FLAG == "true"
       false || true
-      assert EXIT == 0, "neutralized command failed"
+      assert "neutralized command failed": EXIT == 0
       if A != 10 { fail "should not happen" } else { LOCAL = "changed" }
-      assert LOCAL == "changed", "else branch failed"
+      assert "else branch failed": LOCAL == "changed"
       B = "persisted"
 `
 	dir := t.TempDir()
@@ -715,9 +797,9 @@ vars:
 steps:
   s:
     script: |
-      assert TOP == "TOP", "top-level entrypoint generator failed"
+      assert "top-level entrypoint generator failed": TOP == "TOP"
       RESULT = MY_UPPER("abc")
-      assert RESULT == "ABC", "custom function failed"
+      assert "custom function failed": RESULT == "ABC"
 `
 	path := writeScenario(t, scenarioDir, "entry", text)
 
@@ -808,7 +890,7 @@ steps:
   s:
     script: |
       curl -d '{"v": "${EVIL}"}' -H "X-Evil: ${EVIL}" ${API_URL}/echo
-      assert STATUS == 200, "bad status"
+      assert "bad status": STATUS == 200
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -849,7 +931,7 @@ func TestRunInitialGeneratorVar(t *testing.T) {
 steps:
   s:
     script: |
-      assert TOKEN matches "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "bad token"
+      assert "bad token": TOKEN matches "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 `
 	dir := t.TempDir()
 	path := writeScenario(t, filepath.Join(dir, "scenarios"), "genvar", text)
@@ -1076,7 +1158,7 @@ steps:
     script: |
       if A == 1 || ENV("MISSING") == "x" { R = "or" }
       if A == 2 && JQ(".id") == "1" { R = "bad" }
-      assert R == "or", "short-circuit failed"
+      assert "short-circuit failed": R == "or"
 `
 	dir := t.TempDir()
 	path := writeScenario(t, filepath.Join(dir, "scenarios"), "shortcircuit", text)
@@ -1102,11 +1184,11 @@ func TestRunLeadingZeroNumerics(t *testing.T) {
 steps:
   s:
     script: |
-      assert X == 8, "eq failed"
-      assert X != 9, "ne failed"
-      assert X < 9, "lt failed"
-      assert X > 7, "gt failed"
-      assert Y == -10, "negative failed"
+      assert "eq failed": X == 8
+      assert "ne failed": X != 9
+      assert "lt failed": X < 9
+      assert "gt failed": X > 7
+      assert "negative failed": Y == -10
 `
 	dir := t.TempDir()
 	path := writeScenario(t, filepath.Join(dir, "scenarios"), "leadingzero", text)
@@ -1142,7 +1224,7 @@ steps:
     script: |
       curl ${API_URL}/big
       X = RAND_UUID()
-      assert X matches "^[0-9a-f-]{36}$", "generator failed after big out"
+      assert "generator failed after big out": X matches "^[0-9a-f-]{36}$"
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -1169,7 +1251,7 @@ steps:
   s:
     script: |
       ${CMD} 'hello'
-      assert OUT == "hello", "bad out"
+      assert "bad out": OUT == "hello"
 `
 	dir := t.TempDir()
 	path := writeScenario(t, filepath.Join(dir, "scenarios"), "leadsub", text)
@@ -1292,7 +1374,7 @@ steps:
       if USER_ID != 0 { break }
       curl ${API_URL}/first
       curl ${API_URL}/second -H "X-Id: ${JQ(".id")}" -H "X-Copy: ${HEADER("X-Custom")}"
-      assert STATUS == 200, "bad status"
+      assert "bad status": STATUS == 200
 `, srv.URL)
 
 	dir := t.TempDir()
@@ -1355,7 +1437,7 @@ func TestRunConditionEvalFailure(t *testing.T) {
 steps:
   s:
     script: |
-      assert OUT matches PATTERN, "bad"
+      assert "bad": OUT matches PATTERN
 `
 	dir := t.TempDir()
 	path := writeScenario(t, filepath.Join(dir, "scenarios"), "badregex", text)
@@ -1405,7 +1487,7 @@ steps:
       curl ${API_URL}/a
   second:
     script: |
-      assert HEADER("X-Custom") == "", "stale header"
+      assert "stale header": HEADER("X-Custom") == ""
 `, srv.URL)
 
 	dir := t.TempDir()

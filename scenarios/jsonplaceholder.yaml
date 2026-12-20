@@ -1,0 +1,29 @@
+vars:
+  API_URL: https://jsonplaceholder.typicode.com   # публичный тестовый API
+  POST_ID: 1                                      # id поста для запросов
+
+steps:
+  get_post:
+    script: |
+      curl ${API_URL}/posts/${POST_ID}
+      assert "HTTP 200": STATUS == 200
+      assert "id поста": OUT contains '"id": 1'
+      assert "userId в ответе": OUT contains '"userId": 1'
+
+  list_comments:
+    script: |
+      curl ${API_URL}/posts/${POST_ID}/comments
+      assert "HTTP 200": STATUS == 200
+      assert "комментарии поста": OUT contains '"postId": 1'
+
+  create_post:
+    vars:
+      REQUEST_ID: RAND_UUID()                     # локально для шага, в файл не пишется
+    script: |
+      curl -X POST ${API_URL}/posts \
+        -H "Content-Type: application/json" \
+        -H "Idempotency-Key: ${REQUEST_ID}" \
+        -d '{"title": "reqpad demo", "body": "hello from reqpad", "userId": 1}'
+      assert "пост создан": STATUS == 201
+      assert "title в ответе": OUT contains '"title": "reqpad demo"'
+      assert "userId в ответе": OUT contains '"userId": 1'

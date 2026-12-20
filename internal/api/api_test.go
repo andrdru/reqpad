@@ -264,7 +264,7 @@ steps:
   s:
     script: |
       A = 2
-      assert A == 2, "bad"
+      assert "bad": A == 2
 `
 
 func TestStaticUI(t *testing.T) {
@@ -948,7 +948,7 @@ func TestE2EFlow(t *testing.T) {
 
 	yamlText := strings.Replace(imported.YAML, "vars:\n", "vars:\n  USER_ID: 0\n", 1)
 	yamlText = strings.TrimRight(yamlText, "\n") +
-		"\n      USER_ID = JQ(\".id\")\n      assert USER_ID == \"42\", \"bad id\"\n"
+		"\n      USER_ID = JQ(\".id\")\n      assert \"user id\": USER_ID == \"42\"\n"
 
 	if status := ts.doJSON(http.MethodPost, "/api/scenarios", map[string]string{
 		"name": "e2e",

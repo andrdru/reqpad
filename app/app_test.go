@@ -415,7 +415,7 @@ steps:
   s:
     script: |
       R = MY_FN()
-      assert R == "orig", "bad value"
+      assert "bad value": R == "orig"
 `
 	path := filepath.Join(scenariosDir, "demo.yaml")
 	if werr := os.WriteFile(path, []byte(scenarioText), 0o600); werr != nil {
@@ -441,7 +441,7 @@ steps:
 		t.Fatalf("log not created: %v", statErr)
 	}
 
-	updated := strings.Replace(scenarioText, `assert R == "orig"`, `assert R == "other"`, 1)
+	updated := strings.Replace(scenarioText, `assert "bad value": R == "orig"`, `assert "bad value": R == "other"`, 1)
 	if werr := os.WriteFile(path, []byte(updated), 0o600); werr != nil {
 		t.Fatalf("update scenario: %v", werr)
 	}
@@ -496,7 +496,7 @@ func TestRunScenarioConcurrent(t *testing.T) {
 		t.Fatalf("chmod entry: %v", werr)
 	}
 
-	scenarioText := "entrypoint: ./noop.sh\nsteps:\n  s:\n    script: |\n      printf 'ok'\n      assert OUT == \"ok\", \"bad\"\n"
+	scenarioText := "entrypoint: ./noop.sh\nsteps:\n  s:\n    script: |\n      printf 'ok'\n      assert \"ok\": OUT == \"ok\"\n"
 	path := filepath.Join(scenariosDir, "conc.yaml")
 	if werr := os.WriteFile(path, []byte(scenarioText), 0o600); werr != nil {
 		t.Fatalf("write scenario: %v", werr)

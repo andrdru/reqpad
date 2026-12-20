@@ -34,7 +34,7 @@ steps:
         -H "Idempotency-Key: ${IDEMPODENCY}" \
         -H "X-Request-Id: ${RAND_UUID()}" \
         -d '{"company_id": ${COMPANY_ID}, "username": "test"}'
-      assert STATUS == 201, "user not created"
+      assert "user not created": STATUS == 201
       USER_ID = JQ(".id")
 
   create_order:
@@ -46,7 +46,7 @@ steps:
         -H "X-Client: ${X_CLIENT}" \
         -H "Idempotency-Key: ${ORDER_IDEM}" \
         -d '{"user_id": ${USER_ID}, "company_id": ${COMPANY_ID}}'
-      assert STATUS == 201, "order not created"
+      assert "order not created": STATUS == 201
       ORDER_ID = JQ(".id")
 `
 
