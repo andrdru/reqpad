@@ -786,7 +786,7 @@ func TestValidateStepWithoutScriptAndMultipleErrors(t *testing.T) {
 		t.Fatalf("errs = %d, want 3: %v", len(errs), errs)
 	}
 
-	sc2, err := scenario.Parse("vars:\n  A: 1\n  B: \"123\"\n  C: 0\n", "t.yaml")
+	sc2, err := scenario.Parse("vars:\n  A: 1\n  B: \"123\"\n  C: 0\nsteps:\n  s:\n    script: |\n      break\n", "t.yaml")
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}

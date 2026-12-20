@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/andrdru/reqpad/functions"
@@ -59,7 +60,7 @@ func defaultVarValue(
 	}
 
 	if entrypointPath != "" {
-		out, err := invokeEntrypoint(ctx, entrypointPath, call)
+		out, err := InvokeEntrypoint(ctx, entrypointPath, call.Name, call.Args, "")
 		if err != nil {
 			return "", fmt.Errorf("engine.defaultVarValue: var %q: %w", v.Name, err)
 		}
@@ -79,17 +80,23 @@ func defaultVarValue(
 	return out, nil
 }
 
-func invokeEntrypoint(ctx context.Context, path string, call *script.Call) (string, error) {
-	args := make([]string, 0, len(call.Args)+2)
-	args = append(args, "__fn", call.Name)
-	args = append(args, call.Args...)
+// InvokeEntrypoint calls an entrypoint binary using the __fn protocol.
+func InvokeEntrypoint(ctx context.Context, path, name string, args []string, stdin string) (string, error) {
+	cmdArgs := make([]string, 0, len(args)+2)
+	cmdArgs = append(cmdArgs, "__fn", name)
+	cmdArgs = append(cmdArgs, args...)
 
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Stdin = strings.NewReader("")
+	cmd := exec.CommandContext(ctx, path, cmdArgs...)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = entrypointWaitDelay
 
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("engine.invokeEntrypoint: %w", err)
+		return "", fmt.Errorf("engine.InvokeEntrypoint: %w", err)
 	}
 
 	return strings.TrimRight(string(out), "\n"), nil

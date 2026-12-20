@@ -22,15 +22,16 @@ import (
 )
 
 const (
-	defaultLogsDir  = "logs"
-	readBufferSize  = 64 * 1024
-	eventChanCap    = 128
-	maxLogCollision = 1000
-	logDirPerm      = 0o700
-	logFilePerm     = 0o600
-	canceledMessage = "canceled"
-	maxStderrBytes  = 64 * 1024
-	drainTimeout    = 500 * time.Millisecond
+	defaultLogsDir      = "logs"
+	readBufferSize      = 64 * 1024
+	eventChanCap        = 128
+	maxLogCollision     = 1000
+	logDirPerm          = 0o700
+	logFilePerm         = 0o600
+	canceledMessage     = "canceled"
+	maxStderrBytes      = 64 * 1024
+	drainTimeout        = 500 * time.Millisecond
+	entrypointWaitDelay = 5 * time.Second
 )
 
 // ErrLog signals a run log creation error.
@@ -46,6 +47,12 @@ type Options struct {
 	ReqBin  string
 	LogsDir string
 	Now     func() time.Time
+}
+
+// RunOptions configures a single run.
+type RunOptions struct {
+	// OnLogCreated is called synchronously once before the process starts and must not block.
+	OnLogCreated func(logPath string)
 }
 
 // Runner compiles and runs scenarios with real bash, curl and jq.
@@ -88,6 +95,17 @@ func (r *Runner) Run(
 	formVars map[string]string,
 	onEvent func(Event),
 ) (Result, error) {
+	return r.RunWithOptions(ctx, sc, formVars, onEvent, RunOptions{})
+}
+
+// RunWithOptions is Run with additional hooks such as OnLogCreated.
+func (r *Runner) RunWithOptions(
+	ctx context.Context,
+	sc *scenario.Scenario,
+	formVars map[string]string,
+	onEvent func(Event),
+	runOpts RunOptions,
+) (Result, error) {
 	if sc == nil {
 		return Result{}, fmt.Errorf("engine.Run: %w: nil scenario", ErrInvalidScenario)
 	}
@@ -127,6 +145,10 @@ func (r *Runner) Run(
 		reqBin = exe
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Result{}, fmt.Errorf("engine.Run: %w", ctxErr)
+	}
+
 	logFile, logPath, err := r.createLog(sc.Path)
 	if err != nil {
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
@@ -135,10 +157,18 @@ func (r *Runner) Run(
 	runTmpDir, err := os.MkdirTemp("", "reqpad-run-*")
 	if err != nil {
 		if closeErr := logFile.Close(); closeErr != nil {
-			return Result{}, fmt.Errorf("engine.Run: %w", errors.Join(err, closeErr))
+			err = errors.Join(err, closeErr)
+		}
+
+		if removeErr := os.Remove(logPath); removeErr != nil {
+			err = errors.Join(err, removeErr)
 		}
 
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
+	}
+
+	if runOpts.OnLogCreated != nil {
+		runOpts.OnLogCreated(logPath)
 	}
 
 	res, err := r.exec(ctx, sc, scriptText, reqBin, vars, runTmpDir, logFile, onEvent)

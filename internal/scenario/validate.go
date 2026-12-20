@@ -47,6 +47,10 @@ func ValidateWithExtra(sc *Scenario, reg *functions.Registry, extra map[string]f
 		}
 	}
 
+	if len(sc.Steps) == 0 {
+		errs = append(errs, &script.ValidationError{Line: 0, Msg: "scenario has no steps"})
+	}
+
 	stepNames := make(map[string]struct{}, len(sc.Steps))
 
 	for i := range sc.Steps {

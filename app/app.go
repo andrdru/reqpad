@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/andrdru/reqpad/functions"
+	"github.com/andrdru/reqpad/internal/api"
 	"github.com/andrdru/reqpad/internal/engine"
 	"github.com/andrdru/reqpad/internal/scenario"
 )
@@ -29,11 +30,10 @@ const (
 
 	readHeaderTimeout = 10 * time.Second
 	shutdownTimeout   = 5 * time.Second
-	stubPage          = "<!doctype html><html><head><title>reqpad</title></head><body><h1>reqpad</h1></body></html>"
 	scenarioExt       = ".yaml"
 )
 
-var scenarioNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var scenarioNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 type scenarioCacheEntry struct {
 	modTime time.Time
@@ -51,8 +51,10 @@ var ErrUsage = errors.New("usage error")
 
 // App is the reqpad application: function registry, CLI subcommands and the web server.
 type App struct {
-	opts   Options
-	runner *engine.Runner
+	opts    Options
+	runner  *engine.Runner
+	api     *api.API
+	handler http.Handler
 
 	mu       sync.Mutex
 	registry *functions.Registry
@@ -75,13 +77,23 @@ func New(opts Options) *App {
 		Now:     opts.Now,
 	})
 
-	return &App{
+	a := &App{
 		opts:      opts,
 		runner:    runner,
 		registry:  registry,
 		initErr:   initErr,
 		scenarios: make(map[string]scenarioCacheEntry),
 	}
+
+	a.api = api.New(api.Deps{
+		ScenariosDir: opts.ScenariosDir,
+		LogsDir:      opts.LogsDir,
+		Registry:     registry,
+		RunScenario:  a.RunScenarioWithLog,
+	})
+	a.handler = a.api.Handler()
+
+	return a
 }
 
 // Funcs registers a set of custom functions; it must be called before Run.
@@ -171,11 +183,8 @@ func (a *App) CheckDeps() error {
 }
 
 // Handler returns the HTTP handler of the web UI and API.
-func (*App) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", handleStub)
-
-	return mux
+func (a *App) Handler() http.Handler {
+	return a.handler
 }
 
 // RunScenario loads the named scenario from the scenarios directory (reloading by mtime) and runs it.
@@ -184,6 +193,17 @@ func (a *App) RunScenario(
 	name string,
 	vars map[string]string,
 	onEvent func(engine.Event),
+) (engine.Result, error) {
+	return a.RunScenarioWithLog(ctx, name, vars, onEvent, nil)
+}
+
+// RunScenarioWithLog is RunScenario with an onLogCreated hook called when the run log file is created.
+func (a *App) RunScenarioWithLog(
+	ctx context.Context,
+	name string,
+	vars map[string]string,
+	onEvent func(engine.Event),
+	onLogCreated func(string),
 ) (engine.Result, error) {
 	if err := a.initError(); err != nil {
 		return engine.Result{}, err
@@ -200,7 +220,7 @@ func (a *App) RunScenario(
 		return engine.Result{}, fmt.Errorf("app.RunScenario: %w", err)
 	}
 
-	res, err := a.runner.Run(ctx, sc, vars, onEvent)
+	res, err := a.runner.RunWithOptions(ctx, sc, vars, onEvent, engine.RunOptions{OnLogCreated: onLogCreated})
 	if err != nil {
 		return res, fmt.Errorf("app.RunScenario: %w", err)
 	}
@@ -298,14 +318,6 @@ func (a *App) initError() error {
 	return nil
 }
 
-func handleStub(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
-	if _, err := io.WriteString(w, stubPage); err != nil {
-		slog.Error("app.handleStub: write response", "error", err)
-	}
-}
-
 func (a *App) runFnCLI(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("app.runFnCLI: %w: __fn requires a function name", ErrUsage)
@@ -397,6 +409,14 @@ func (a *App) runServer() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+
+	if err = a.api.Close(shutdownCtx); err != nil {
+		if shutdownErr := srv.Shutdown(shutdownCtx); shutdownErr != nil {
+			return fmt.Errorf("app.runServer: %w", errors.Join(err, shutdownErr))
+		}
+
+		return fmt.Errorf("app.runServer: %w", err)
+	}
 
 	if err = srv.Shutdown(shutdownCtx); err != nil {
 		if closeErr := srv.Close(); closeErr != nil {
