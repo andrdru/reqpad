@@ -1373,20 +1373,25 @@ steps:
 			},
 		},
 		{
-			name: "missing step",
+			name: "no steps",
+			body: map[string]any{
+				"steps": []map[string]any{},
+			},
+		},
+		{
+			name: "invalid step name",
 			body: map[string]any{
 				"steps": []map[string]any{
-					{"name": "first", "script": "break\n", "vars": []map[string]any{}},
+					{"name": "bad name", "script": "break\n", "vars": []map[string]any{}},
 				},
 			},
 		},
 		{
-			name: "unknown step",
+			name: "duplicate step",
 			body: map[string]any{
 				"steps": []map[string]any{
 					{"name": "first", "script": "break\n", "vars": []map[string]any{}},
-					{"name": "second", "script": "break\n", "vars": []map[string]any{}},
-					{"name": "third", "script": "break\n", "vars": []map[string]any{}},
+					{"name": "first", "script": "break\n", "vars": []map[string]any{}},
 				},
 			},
 		},
@@ -1482,6 +1487,26 @@ steps:
 		t.Fatalf("file changed after invalid edits")
 	}
 
+	addDelete := map[string]any{
+		"steps": []map[string]any{
+			{"name": "first", "script": "break\n", "vars": []map[string]any{}},
+			{"name": "added", "script": "break\n", "vars": []map[string]any{}},
+		},
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/editme/edit", addDelete, nil); status != http.StatusOK {
+		t.Fatalf("add/delete step status = %d", status)
+	}
+
+	detail, err = loadScenarioDetailForTest(ts, "editme")
+	if err != nil {
+		t.Fatalf("detail after add/delete: %v", err)
+	}
+
+	if len(detail.Steps) != 2 || detail.Steps[0].Name != "first" || detail.Steps[1].Name != "added" {
+		t.Fatalf("steps after add/delete: %+v", detail.Steps)
+	}
+
 	conflictBody := map[string]any{
 		"steps":   body["steps"],
 		"version": "stale",
@@ -1492,6 +1517,143 @@ steps:
 
 	if status := ts.doJSON(http.MethodPost, "/api/scenarios/missing/edit", body, nil); status != http.StatusNotFound {
 		t.Fatalf("missing scenario status = %d, want 404", status)
+	}
+}
+
+func TestScenarioVarsRemove(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `vars:
+  KEEP: one          # keep
+  DROP: two          # drop me
+  TOKEN: RAND_UUID() # generator
+  LAST: three
+steps:
+  s:
+    script: |
+      echo ${KEEP}
+`
+	ts.writeScenario("varsremove", text)
+
+	var resp struct {
+		Removed []string `json:"removed"`
+		Version string   `json:"version"`
+	}
+
+	status := ts.doJSON(http.MethodPost, "/api/scenarios/varsremove/vars", map[string]any{
+		"vars":   map[string]string{},
+		"remove": []string{"DROP", "TOKEN"},
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("remove status = %d", status)
+	}
+
+	if strings.Join(resp.Removed, ",") != "DROP,TOKEN" {
+		t.Fatalf("removed = %v", resp.Removed)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varsremove.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	out := string(data)
+	for _, gone := range []string{"DROP:", "TOKEN:"} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("file still contains %q:\n%s", gone, out)
+		}
+	}
+
+	if !strings.Contains(out, "  KEEP: one          # keep\n") ||
+		!strings.Contains(out, "  LAST: three\n") ||
+		!strings.Contains(out, "      echo ${KEEP}\n") {
+		t.Fatalf("unexpected file:\n%s", out)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsremove/vars", map[string]any{
+		"vars":   map[string]string{},
+		"remove": []string{"MISSING"},
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("unknown remove status = %d, want 400", status)
+	}
+
+	ts.writeScenario("varsremoveref", "vars:\n  KEEP: one\nsteps:\n  s:\n    script: |\n      echo ${KEEP}\n")
+
+	var refResp struct {
+		Removed []string `json:"removed"`
+		Errors  []string `json:"errors"`
+		Version string   `json:"version"`
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsremoveref/vars", map[string]any{
+		"vars":   map[string]string{},
+		"remove": []string{"KEEP"},
+	}, &refResp)
+	if status != http.StatusOK || len(refResp.Removed) != 1 {
+		t.Fatalf("referenced remove status=%d removed=%v", status, refResp.Removed)
+	}
+
+	if len(refResp.Errors) == 0 || !strings.Contains(strings.Join(refResp.Errors, ";"), "undefined variable") {
+		t.Fatalf("referenced remove errors = %v", refResp.Errors)
+	}
+
+	refData, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varsremoveref.yaml"))
+	if err != nil {
+		t.Fatalf("read ref: %v", err)
+	}
+
+	if strings.Contains(string(refData), "KEEP:") {
+		t.Fatalf("referenced var not removed:\n%s", refData)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsremove/vars", map[string]any{
+		"vars":    map[string]string{"LAST": "four"},
+		"remove":  []string{"LAST"},
+		"version": resp.Version,
+	}, &resp)
+	if status != http.StatusOK || len(resp.Removed) != 1 || resp.Removed[0] != "LAST" {
+		t.Fatalf("remove last status=%d removed=%v", status, resp.Removed)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "varsremove.yaml"))
+	if err != nil {
+		t.Fatalf("read last: %v", err)
+	}
+
+	out = string(data)
+	if strings.Contains(out, "LAST:") || !strings.Contains(out, "vars:\n") {
+		t.Fatalf("unexpected file after removing LAST:\n%s", out)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsremove/vars", map[string]any{
+		"vars":    map[string]string{},
+		"remove":  []string{"KEEP"},
+		"version": "stale",
+	}, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("remove conflict status = %d, want 409", status)
+	}
+
+	ts.writeScenario("varsremovehead", "vars:\n  A: 1\nsteps:\n  s:\n    script: |\n      break\n")
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varsremovehead/vars", map[string]any{
+		"vars":   map[string]string{},
+		"remove": []string{"A"},
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("remove only var status = %d", status)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "varsremovehead.yaml"))
+	if err != nil {
+		t.Fatalf("read head: %v", err)
+	}
+
+	if strings.HasPrefix(string(data), "vars:") || !strings.Contains(string(data), "steps:\n") {
+		t.Fatalf("unexpected file with removed header:\n%s", data)
 	}
 }
 

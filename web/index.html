@@ -27,6 +27,7 @@
       <div id="scenario-empty" class="small text-secondary mb-3 d-none">
         Сценариев нет. Добавьте YAML в каталог <code>scenarios/</code> или импортируйте из curl.
       </div>
+      <button id="btn-new" class="btn btn-outline-primary w-100 mb-2">Новый сценарий</button>
       <button id="btn-import" class="btn btn-primary w-100">Импорт из curl</button>
     </aside>
 
@@ -104,14 +105,37 @@
         <div id="tab-content-editor" class="d-none">
           <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
             <div class="small text-secondary">
-              Локальные переменные и текст скриптов шагов. Верхние переменные, entrypoint и комментарии к ним сохраняются без изменений; блок steps перезаписывается.
+              Шаги, локальные переменные и текст скриптов. Шаги можно добавлять, удалять и переименовывать. Верхние переменные, entrypoint и комментарии к ним сохраняются без изменений; блок steps перезаписывается.
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex flex-wrap gap-2">
+              <button id="btn-add-step" class="btn btn-sm btn-outline-primary" type="button">+ Добавить шаг</button>
               <button id="btn-reload-editor" class="btn btn-sm btn-outline-secondary" type="button">Сбросить</button>
               <button id="btn-save-editor" class="btn btn-sm btn-primary" type="button">Сохранить сценарий</button>
             </div>
           </div>
           <div id="editor-steps"></div>
+        </div>
+      </section>
+
+      <section id="view-new" class="d-none">
+        <h4 class="mb-3">Новый сценарий</h4>
+        <div class="row g-2 mb-3">
+          <div class="col-12 col-sm-6 col-lg-4">
+            <label class="form-label fw-semibold" for="new-name">Имя сценария</label>
+            <input id="new-name" class="form-control font-monospace" type="text" placeholder="my-scenario" autocomplete="off">
+          </div>
+        </div>
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+          <label class="form-label fw-semibold mb-0" for="new-yaml-input">YAML сценария</label>
+          <span class="small text-secondary">Можно изменить шаблон; файл сохраняется после валидации</span>
+        </div>
+        <div class="code-editor mb-3">
+          <pre class="code-highlight" aria-hidden="true"><code id="new-yaml-highlight"></code></pre>
+          <textarea id="new-yaml-input" class="code-input-editor form-control" rows="16" spellcheck="false" wrap="off"></textarea>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+          <button id="btn-create-scenario" class="btn btn-primary" type="button">Создать сценарий</button>
+          <button id="btn-new-cancel" class="btn btn-outline-secondary" type="button">Отмена</button>
         </div>
       </section>
 
@@ -147,6 +171,18 @@
         </div>
       </section>
     </main>
+  </div>
+</div>
+<div id="confirm-modal" class="app-modal d-none" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <div class="app-modal-dialog card shadow">
+    <div class="card-body">
+      <h5 id="confirm-title" class="mb-2"></h5>
+      <div id="confirm-message" class="mb-3"></div>
+      <div class="d-flex justify-content-end gap-2">
+        <button id="confirm-cancel" class="btn btn-outline-secondary btn-sm" type="button">Отмена</button>
+        <button id="confirm-ok" class="btn btn-danger btn-sm" type="button">Удалить</button>
+      </div>
+    </div>
   </div>
 </div>
 <script src="/app.js"></script>

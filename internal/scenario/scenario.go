@@ -368,6 +368,11 @@ func parseScript(node *yaml.Node) (parsedScript, error) {
 	return parsedScript{text: node.Value, line: line}, nil
 }
 
+// IsValidStepName reports whether name can be used as a step key in a scenario.
+func IsValidStepName(name string) bool {
+	return isStepName(name)
+}
+
 func isStepName(name string) bool {
 	if name == "" {
 		return false

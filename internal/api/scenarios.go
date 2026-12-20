@@ -78,12 +78,15 @@ type newVarRequest struct {
 type saveVarsRequest struct {
 	Vars    map[string]string `json:"vars"`
 	Add     []newVarRequest   `json:"add"`
+	Remove  []string          `json:"remove"`
 	Version string            `json:"version"`
 }
 
 type saveVarsResponse struct {
 	Saved   []string `json:"saved"`
 	Added   []string `json:"added"`
+	Removed []string `json:"removed"`
+	Errors  []string `json:"errors"`
 	Version string   `json:"version"`
 }
 
@@ -347,12 +350,23 @@ func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	removedNames, removedSet, err := buildVarRemovals(sc, req.Remove)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
 	lines := strings.Split(string(data), "\n")
 	savedNames := make([]string, 0, len(req.Vars))
 
 	for varName, value := range req.Vars {
-		v, ok := sc.Var(varName)
-		if !ok || v.Kind != scenario.VarLiteral || v.Literal == value {
+		if _, removed := removedSet[varName]; removed {
+			continue
+		}
+
+		v, exists := sc.Var(varName)
+		if !exists || v.Kind != scenario.VarLiteral || v.Literal == value {
 			continue
 		}
 
@@ -372,28 +386,34 @@ func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
 
 	sort.Strings(addedNames)
 
-	lines, err = insertNewVars(lines, sc, addedLines)
+	lines, err = applyVarLineEdits(lines, sc, addedLines, removedSet)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
 	}
 
-	if len(savedNames) == 0 && len(addedNames) == 0 {
+	if len(savedNames) == 0 && len(addedNames) == 0 && len(removedNames) == 0 {
 		writeJSON(w, http.StatusOK, saveVarsResponse{
-			Saved: savedNames, Added: addedNames, Version: scenarioVersion(data),
+			Saved: savedNames, Added: addedNames, Removed: removedNames, Version: scenarioVersion(data),
 		})
 
 		return
 	}
 
 	newText := strings.Join(lines, "\n")
-	if !a.commitScenarioText(w, r, path, newText) {
+
+	validationErrors, ok := a.writeScenarioText(w, r, path, newText, len(removedNames) > 0)
+	if !ok {
 		return
 	}
 
 	writeJSON(w, http.StatusOK, saveVarsResponse{
-		Saved: savedNames, Added: addedNames, Version: scenarioVersion([]byte(newText)),
+		Saved:   savedNames,
+		Added:   addedNames,
+		Removed: removedNames,
+		Errors:  validationErrors,
+		Version: scenarioVersion([]byte(newText)),
 	})
 }
 
@@ -436,35 +456,104 @@ func buildNewVarLines(sc *scenario.Scenario, add []newVarRequest) (addedLines []
 	return addedLines, addedNames, nil
 }
 
-func insertNewVars(lines []string, sc *scenario.Scenario, addedLines []string) ([]string, error) {
-	if len(addedLines) == 0 {
-		return lines, nil
-	}
+func buildVarRemovals(sc *scenario.Scenario, raw []string) (removed []string, removedSet map[string]struct{}, err error) {
+	removed = make([]string, 0, len(raw))
+	removedSet = make(map[string]struct{}, len(raw))
 
-	if len(sc.Vars) > 0 {
-		insertAt := 0
-		for i := range sc.Vars {
-			if sc.Vars[i].LineIndex+1 > insertAt {
-				insertAt = sc.Vars[i].LineIndex + 1
-			}
+	for _, name := range raw {
+		varName := strings.TrimSpace(name)
+		if _, exists := sc.Var(varName); !exists {
+			return nil, nil, fmt.Errorf("%w: unknown variable %q", ErrInvalidRequest, name)
 		}
 
-		return insertLines(lines, insertAt, addedLines), nil
+		if _, dup := removedSet[varName]; dup {
+			continue
+		}
+
+		removedSet[varName] = struct{}{}
+		removed = append(removed, varName)
 	}
 
-	if varsIdx := findTopLevelKey(lines, "vars:"); varsIdx >= 0 {
-		return insertLines(lines, varsIdx+1, addedLines), nil
+	sort.Strings(removed)
+
+	return removed, removedSet, nil
+}
+
+func applyVarLineEdits(lines []string, sc *scenario.Scenario, addedLines []string, removedSet map[string]struct{}) ([]string, error) {
+	removedLines := make(map[int]struct{}, len(removedSet))
+	remainingVars := 0
+	lastRemainingIdx := -1
+
+	for i := range sc.Vars {
+		v := &sc.Vars[i]
+		if _, removed := removedSet[v.Name]; removed {
+			removedLines[v.LineIndex] = struct{}{}
+
+			continue
+		}
+
+		remainingVars++
+
+		if v.LineIndex > lastRemainingIdx {
+			lastRemainingIdx = v.LineIndex
+		}
 	}
 
-	stepsIdx := findTopLevelKey(lines, "steps:")
-	if stepsIdx < 0 {
-		return nil, fmt.Errorf("%w: scenario has no steps section", ErrInvalidRequest)
+	varsHeaderIdx := findTopLevelKey(lines, "vars:")
+
+	if len(addedLines) == 0 {
+		return filterRemovedLines(lines, removedLines, remainingVars == 0, varsHeaderIdx), nil
 	}
 
-	block := append([]string{"vars:"}, addedLines...)
-	block = append(block, "")
+	anchorIdx := lastRemainingIdx
 
-	return insertLines(lines, stepsIdx, block), nil
+	if remainingVars == 0 {
+		if varsHeaderIdx >= 0 {
+			anchorIdx = varsHeaderIdx
+		} else {
+			stepsIdx := findTopLevelKey(lines, "steps:")
+			if stepsIdx < 0 {
+				return nil, fmt.Errorf("%w: scenario has no steps section", ErrInvalidRequest)
+			}
+
+			block := append([]string{"vars:"}, addedLines...)
+			block = append(block, "")
+
+			return insertLines(lines, stepsIdx, block), nil
+		}
+	}
+
+	out := make([]string, 0, len(lines)+len(addedLines))
+	for i, line := range lines {
+		if _, removed := removedLines[i]; removed {
+			continue
+		}
+
+		out = append(out, line)
+
+		if i == anchorIdx {
+			out = append(out, addedLines...)
+		}
+	}
+
+	return out, nil
+}
+
+func filterRemovedLines(lines []string, removedLines map[int]struct{}, removeHeader bool, varsHeaderIdx int) []string {
+	if removeHeader && varsHeaderIdx >= 0 {
+		removedLines[varsHeaderIdx] = struct{}{}
+	}
+
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if _, removed := removedLines[i]; removed {
+			continue
+		}
+
+		out = append(out, line)
+	}
+
+	return out
 }
 
 func (a *API) handleScenarioEdit(w http.ResponseWriter, r *http.Request) {
@@ -506,8 +595,7 @@ func (a *API) handleScenarioEdit(w http.ResponseWriter, r *http.Request) {
 
 	text := string(data)
 
-	sc, err := scenario.Parse(text, path)
-	if err != nil {
+	if _, err = scenario.Parse(text, path); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
@@ -522,14 +610,14 @@ func (a *API) handleScenarioEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	edits, err := indexStepEdits(sc, req.Steps)
+	edits, err := validateStepEdits(req.Steps)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
 	}
 
-	stepsText, err := renderStepsSection(sc, edits)
+	stepsText, err := renderStepsSection(edits)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
@@ -554,46 +642,45 @@ func (a *API) handleScenarioEdit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"name": name, "version": scenarioVersion([]byte(newText))})
 }
 
-func indexStepEdits(sc *scenario.Scenario, steps []stepEditRequest) (map[string]stepEditRequest, error) {
-	known := make(map[string]struct{}, len(sc.Steps))
-	for i := range sc.Steps {
-		known[sc.Steps[i].Name] = struct{}{}
+func validateStepEdits(steps []stepEditRequest) ([]stepEditRequest, error) {
+	if len(steps) == 0 {
+		return nil, fmt.Errorf("%w: scenario has no steps", ErrInvalidRequest)
 	}
 
-	edits := make(map[string]stepEditRequest, len(steps))
+	seen := make(map[string]struct{}, len(steps))
+	out := make([]stepEditRequest, 0, len(steps))
+
 	for _, stepEdit := range steps {
-		if _, dup := edits[stepEdit.Name]; dup {
-			return nil, fmt.Errorf("%w: duplicate step %q", ErrInvalidRequest, stepEdit.Name)
+		name := strings.TrimSpace(stepEdit.Name)
+		if !scenario.IsValidStepName(name) {
+			return nil, fmt.Errorf("%w: invalid step name %q", ErrInvalidRequest, stepEdit.Name)
 		}
 
-		if _, ok := known[stepEdit.Name]; !ok {
-			return nil, fmt.Errorf("%w: unknown step %q", ErrInvalidRequest, stepEdit.Name)
+		if _, dup := seen[name]; dup {
+			return nil, fmt.Errorf("%w: duplicate step %q", ErrInvalidRequest, name)
 		}
 
-		edits[stepEdit.Name] = stepEdit
+		seen[name] = struct{}{}
+		stepEdit.Name = name
+		out = append(out, stepEdit)
 	}
 
-	return edits, nil
+	return out, nil
 }
 
-func renderStepsSection(sc *scenario.Scenario, edits map[string]stepEditRequest) (string, error) {
+func renderStepsSection(steps []stepEditRequest) (string, error) {
 	var sb strings.Builder
 
 	sb.WriteString("steps:\n")
 
-	for i := range sc.Steps {
-		step := &sc.Steps[i]
-
-		edit, ok := edits[step.Name]
-		if !ok {
-			return "", fmt.Errorf("%w: missing step %q", ErrInvalidRequest, step.Name)
-		}
+	for i := range steps {
+		edit := &steps[i]
 
 		if i > 0 {
 			sb.WriteString("\n")
 		}
 
-		fmt.Fprintf(&sb, "  %s:\n", step.Name)
+		fmt.Fprintf(&sb, "  %s:\n", edit.Name)
 
 		if err := writeStepVars(&sb, edit.Vars); err != nil {
 			return "", err
@@ -684,32 +771,44 @@ func normalizeScriptText(scriptText string) (string, error) {
 }
 
 func (a *API) commitScenarioText(w http.ResponseWriter, r *http.Request, path, newText string) bool {
+	_, ok := a.writeScenarioText(w, r, path, newText, false)
+
+	return ok
+}
+
+func (a *API) writeScenarioText(
+	w http.ResponseWriter,
+	r *http.Request,
+	path, newText string,
+	allowValidationErrors bool,
+) ([]string, bool) {
 	updated, err := scenario.Parse(newText, path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
-		return false
+		return nil, false
 	}
 
-	if errs, _ := a.validateScenario(r.Context(), updated); len(errs) > 0 {
+	errs, _ := a.validateScenario(r.Context(), updated)
+	if len(errs) > 0 && !allowValidationErrors {
 		writeErrors(w, "scenario validation failed", errs)
 
-		return false
+		return nil, false
 	}
 
 	if err := writeScenarioFile(path, []byte(newText)); err != nil {
 		if errors.Is(err, ErrInvalidRequest) {
 			writeError(w, http.StatusBadRequest, err.Error())
 
-			return false
+			return nil, false
 		}
 
 		writeError(w, http.StatusInternalServerError, err.Error())
 
-		return false
+		return nil, false
 	}
 
-	return true
+	return errs, true
 }
 
 func editorValueToken(value string, generator bool, typ string) (string, error) {

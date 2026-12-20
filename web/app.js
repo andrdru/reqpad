@@ -21,6 +21,17 @@
 
   const HIGHLIGHT_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|((?<!:)\/\/[^\n]*)|\$\{[^}]*\}|\b(if|else|assert|break|fail|exists|contains|matches|true|false|STATUS|OUT|EXIT|HEADER)\b|\b([A-Z][A-Z0-9_]*)(?=\s*=(?!=))|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|\b(curl|jq)\b/g;
 
+  const YAML_HIGHLIGHT_RE = /("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|((?:^|[ \t])#[^\n]*)|(\$\{[^}]*\})|(^[ \t]*[A-Za-z0-9_.-]+(?=\s*:))|\b(true|false|null)\b/gm;
+
+  const DEFAULT_SCENARIO_YAML = `vars:
+  API_URL: http://127.0.0.1:8080   # адрес API
+
+steps:
+  first:
+    script: |
+      echo "hello"
+`;
+
   const byId = (id) => document.getElementById(id);
 
   function esc(value) {
@@ -31,7 +42,37 @@
       .replaceAll('"', '&quot;');
   }
 
+  let confirmResolver = null;
   let toastTimer = null;
+
+  function askConfirm(title, message) {
+    if (confirmResolver) {
+      closeConfirm(false);
+    }
+    byId('confirm-title').textContent = title;
+    byId('confirm-message').textContent = message;
+    byId('confirm-modal').classList.remove('d-none');
+    byId('confirm-cancel').focus();
+    return new Promise((resolve) => { confirmResolver = resolve; });
+  }
+
+  function closeConfirm(result) {
+    byId('confirm-modal').classList.add('d-none');
+    const resolve = confirmResolver;
+    confirmResolver = null;
+    if (resolve) resolve(result);
+  }
+
+  function scriptUsesVar(script, name) {
+    if (!name) return false;
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('\\$\\{[^}]*\\b' + escaped + '\\b').test(script || '');
+  }
+
+  function findVarUsage(name) {
+    const steps = (state.current && state.current.steps) || [];
+    return steps.filter((step) => scriptUsesVar(step.script, name)).map((step) => step.name);
+  }
   function toast(message, ok = false) {
     const node = byId('toast');
     node.textContent = message;
@@ -145,6 +186,7 @@
     byId('log-raw').textContent = '';
     byId('log-raw-toggle').checked = false;
     byId('view-import').classList.add('d-none');
+    byId('view-new').classList.add('d-none');
     byId('view-scenario').classList.remove('d-none');
     byId('main-empty').classList.add('d-none');
     renderScenarioList();
@@ -241,6 +283,15 @@
         control.appendChild(btn);
       }
 
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-outline-danger btn-sm';
+      delBtn.textContent = '×';
+      delBtn.title = 'Удалить переменную';
+      delBtn.dataset.removeVar = v.name;
+      delBtn.addEventListener('click', () => deleteVar(v.name));
+      control.appendChild(delBtn);
+
       const badge = document.createElement('span');
       badge.className = 'badge text-bg-warning unsaved-badge d-none';
       badge.textContent = 'не сохранено';
@@ -287,6 +338,41 @@
       if (scenarioName !== state.currentName || token !== state.viewToken) return;
       const v = (detail.vars || []).find((item) => item.name === name);
       if (v) setFieldValue(name, v.value);
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    }
+  }
+
+  async function deleteVar(name) {
+    if (!state.currentName) return;
+    const usedIn = findVarUsage(name);
+    let message = 'Удалить переменную ' + name + ' из сценария?';
+    if (usedIn.length) {
+      message = 'Переменная ' + name + ' всё ещё используется в шагах: ' + usedIn.join(', ') +
+        '. После удаления сценарий будет с ошибками валидации, пока ссылки не будут исправлены. Удалить переменную?';
+    }
+    const confirmed = await askConfirm('Удаление переменной', message);
+    if (!confirmed || !state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const formValues = collectVars();
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: {},
+        remove: [name],
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      const errors = resp.errors || [];
+      if (state.current && resp.version) state.current.version = resp.version;
+      toast(errors.length
+        ? 'Переменная удалена, но сценарий теперь с ошибками валидации: ' + errors.join('; ')
+        : 'Переменная удалена: ' + name, errors.length === 0);
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [varName, value] of Object.entries(formValues)) {
+        if (varName !== name) setFieldValue(varName, value);
+      }
     } catch (err) {
       if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
     }
@@ -690,6 +776,43 @@
     return out;
   }
 
+  function highlightYAML(text) {
+    let out = '';
+    let last = 0;
+    YAML_HIGHLIGHT_RE.lastIndex = 0;
+    let match = YAML_HIGHLIGHT_RE.exec(text);
+    while (match) {
+      out += esc(text.slice(last, match.index));
+      let cls = 'tok-kw';
+      if (match[1]) cls = 'tok-string';
+      else if (match[2]) cls = 'tok-comment';
+      else if (match[3]) cls = 'tok-var';
+      else if (match[4]) cls = 'tok-key';
+      else if (match[5]) cls = 'tok-kw';
+      out += '<span class="' + cls + '">' + esc(match[0]) + '</span>';
+      last = match.index + match[0].length;
+      match = YAML_HIGHLIGHT_RE.exec(text);
+    }
+    out += esc(text.slice(last));
+    return out;
+  }
+
+  function bindCodeHighlight(ta, code, highlighter) {
+    const pre = code.parentElement;
+    const sync = () => {
+      code.innerHTML = highlighter(ta.value) + '\n';
+      pre.scrollTop = ta.scrollTop;
+      pre.scrollLeft = ta.scrollLeft;
+    };
+    ta.addEventListener('input', sync);
+    ta.addEventListener('scroll', () => {
+      pre.scrollTop = ta.scrollTop;
+      pre.scrollLeft = ta.scrollLeft;
+    });
+    sync();
+    return sync;
+  }
+
   function createScriptEditor(step) {
     const wrap = document.createElement('div');
     wrap.className = 'code-editor';
@@ -704,23 +827,32 @@
     ta.spellcheck = false;
     ta.setAttribute('wrap', 'off');
     ta.value = step.script;
-    const sync = () => {
-      code.innerHTML = highlightScript(ta.value) + '\n';
-      pre.scrollTop = ta.scrollTop;
-      pre.scrollLeft = ta.scrollLeft;
-    };
-    ta.addEventListener('input', () => {
-      step.script = ta.value;
-      sync();
-    });
-    ta.addEventListener('scroll', () => {
-      pre.scrollTop = ta.scrollTop;
-      pre.scrollLeft = ta.scrollLeft;
-    });
+    ta.addEventListener('input', () => { step.script = ta.value; });
     wrap.appendChild(pre);
     wrap.appendChild(ta);
-    sync();
+    bindCodeHighlight(ta, code, highlightScript);
     return wrap;
+  }
+
+  function addEditorStep() {
+    if (!state.editor) {
+      state.editor = buildEditorState();
+    }
+    const names = new Set(state.editor.steps.map((step) => step.name));
+    let index = 1;
+    let name = 'step_' + index;
+    while (names.has(name)) {
+      index += 1;
+      name = 'step_' + index;
+    }
+    state.editor.steps.push({ name, script: 'echo "hello"\n', vars: [] });
+    renderEditorSteps();
+    const inputs = document.querySelectorAll('#editor-steps .editor-step-name');
+    if (inputs.length) {
+      const last = inputs[inputs.length - 1];
+      last.focus();
+      last.select();
+    }
   }
 
   function renderEditorSteps() {
@@ -733,8 +865,25 @@
       card.dataset.step = step.name;
 
       const header = document.createElement('div');
-      header.className = 'card-header bg-body d-flex justify-content-between align-items-center';
-      header.innerHTML = '<span class="fw-semibold font-monospace">' + esc(step.name) + '</span>';
+      header.className = 'card-header bg-body d-flex align-items-center gap-2';
+      const nameInput = document.createElement('input');
+      nameInput.className = 'form-control form-control-sm font-monospace editor-step-name';
+      nameInput.type = 'text';
+      nameInput.placeholder = 'имя_шага';
+      nameInput.value = step.name;
+      nameInput.addEventListener('input', () => { step.name = nameInput.value; });
+      header.appendChild(nameInput);
+      const delStepBtn = document.createElement('button');
+      delStepBtn.type = 'button';
+      delStepBtn.className = 'btn btn-outline-danger btn-sm ms-auto';
+      delStepBtn.textContent = 'Удалить шаг';
+      delStepBtn.addEventListener('click', async () => {
+        const confirmed = await askConfirm('Удаление шага', 'Удалить шаг ' + step.name + '?');
+        if (!confirmed) return;
+        state.editor.steps.splice(state.editor.steps.indexOf(step), 1);
+        renderEditorSteps();
+      });
+      header.appendChild(delStepBtn);
       card.appendChild(header);
 
       const body = document.createElement('div');
@@ -806,7 +955,13 @@
           delBtn.className = 'btn btn-outline-danger btn-sm py-0 px-2';
           delBtn.title = 'Удалить переменную';
           delBtn.textContent = '×';
-          delBtn.addEventListener('click', () => {
+          delBtn.addEventListener('click', async () => {
+            const used = scriptUsesVar(step.script, v.name);
+            const message = used
+              ? 'Переменная ' + v.name + ' всё ещё используется в скрипте шага ' + step.name + '. Удалить её?'
+              : 'Удалить локальную переменную ' + (v.name || '(без имени)') + ' из шага ' + step.name + '?';
+            const confirmed = await askConfirm('Удаление переменной', message);
+            if (!confirmed) return;
             step.vars.splice(step.vars.indexOf(v), 1);
             renderEditorSteps();
           });
@@ -839,7 +994,7 @@
     const button = byId('btn-save-editor');
     button.disabled = true;
     const steps = state.editor.steps.map((step) => ({
-      name: step.name,
+      name: step.name.trim(),
       script: step.script,
       vars: step.vars
         .filter((v) => v.name.trim() || v.value.trim() || v.comment.trim())
@@ -859,6 +1014,8 @@
       if (scenarioName !== state.currentName || token !== state.viewToken) return;
       if (state.current && resp.version) state.current.version = resp.version;
       toast('Сценарий сохранён', true);
+      state.editor.steps.forEach((step, index) => { step.name = steps[index].name; });
+      renderEditorSteps();
       if (state.current) {
         state.current.steps = steps.map((step) => ({
           name: step.name,
@@ -1033,9 +1190,60 @@
     state.viewToken += 1;
     closeEventSource();
     byId('view-scenario').classList.add('d-none');
+    byId('view-new').classList.add('d-none');
     byId('main-empty').classList.add('d-none');
     byId('view-import').classList.remove('d-none');
     document.querySelectorAll('#scenario-list .list-group-item').forEach((li) => li.classList.remove('active'));
+  }
+
+  function showNewScenario() {
+    state.viewToken += 1;
+    closeEventSource();
+    byId('view-scenario').classList.add('d-none');
+    byId('view-import').classList.add('d-none');
+    byId('main-empty').classList.add('d-none');
+    byId('view-new').classList.remove('d-none');
+    byId('new-name').value = '';
+    const ta = byId('new-yaml-input');
+    ta.value = DEFAULT_SCENARIO_YAML;
+    ta.dispatchEvent(new Event('input'));
+    byId('new-name').focus();
+    document.querySelectorAll('#scenario-list .list-group-item').forEach((li) => li.classList.remove('active'));
+  }
+
+  async function createScenario() {
+    const name = byId('new-name').value.trim();
+    const yaml = byId('new-yaml-input').value;
+    if (!name) {
+      toast('Укажите имя сценария');
+      return;
+    }
+    if (state.scenarios.some((item) => item.name === name)) {
+      toast('Сценарий уже существует: ' + name);
+      return;
+    }
+    const button = byId('btn-create-scenario');
+    button.disabled = true;
+    try {
+      await api('POST', '/api/scenarios', { name, yaml });
+      toast('Сценарий создан: ' + name, true);
+      await loadScenarios();
+      await selectScenario(name);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function cancelNewScenario() {
+    byId('view-new').classList.add('d-none');
+    if (state.currentName) {
+      byId('view-scenario').classList.remove('d-none');
+      renderScenarioList();
+      return;
+    }
+    await loadScenarios(true);
   }
 
   async function parseCurl(resetRoles) {
@@ -1125,12 +1333,17 @@
   function init() {
     byId('btn-refresh').addEventListener('click', () => loadScenarios());
     byId('btn-import').addEventListener('click', showImport);
+    byId('btn-new').addEventListener('click', showNewScenario);
+    byId('btn-create-scenario').addEventListener('click', createScenario);
+    byId('btn-new-cancel').addEventListener('click', cancelNewScenario);
+    bindCodeHighlight(byId('new-yaml-input'), byId('new-yaml-highlight'), highlightYAML);
     byId('tab-run').addEventListener('click', () => switchTab('run'));
     byId('tab-logs').addEventListener('click', () => switchTab('logs'));
     byId('tab-editor').addEventListener('click', () => switchTab('editor'));
     byId('btn-add-var').addEventListener('click', () => showAddVarPanel(byId('add-var-panel').classList.contains('d-none')));
     byId('btn-add-var-cancel').addEventListener('click', () => showAddVarPanel(false));
     byId('add-var-form').addEventListener('submit', submitAddVar);
+    byId('btn-add-step').addEventListener('click', addEditorStep);
     byId('btn-save-editor').addEventListener('click', saveEditor);
     byId('btn-reload-editor').addEventListener('click', reloadEditor);
     byId('btn-run').addEventListener('click', startRun);
@@ -1138,6 +1351,14 @@
     byId('vars-form').addEventListener('submit', (event) => event.preventDefault());
     byId('btn-cancel').addEventListener('click', cancelRun);
     byId('log-raw-toggle').addEventListener('change', applyLogViewMode);
+    byId('confirm-ok').addEventListener('click', () => closeConfirm(true));
+    byId('confirm-cancel').addEventListener('click', () => closeConfirm(false));
+    byId('confirm-modal').addEventListener('click', (event) => {
+      if (event.target === byId('confirm-modal')) closeConfirm(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && confirmResolver) closeConfirm(false);
+    });
     byId('btn-parse-curl').addEventListener('click', () => parseCurl(true));
     byId('btn-save-import').addEventListener('click', saveImport);
     loadScenarios(true);

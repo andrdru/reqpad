@@ -59,6 +59,8 @@ body { min-height: 100vh; }
 .code-editor .tok-fn { color: #6f42c1; }
 .code-editor .tok-cmd { color: #b45309; font-weight: 600; }
 .code-editor .tok-assign { color: #0d6efd; }
+.code-editor .tok-key { color: #0d6efd; }
+.code-editor .tok-num { color: #b45309; }
 .editor-vars { table-layout: fixed; width: 100%; min-width: 520px; }
 .editor-vars td { vertical-align: middle; }
 .editor-vars .var-name { width: 26%; }
@@ -66,6 +68,14 @@ body { min-height: 100vh; }
 .editor-vars .var-comment { width: 30%; }
 .editor-vars .var-del { width: 2.75rem; }
 .editor-vars td input { width: 100%; }
+.editor-step-name { max-width: 18rem; }
+
+.app-modal {
+  position: fixed; inset: 0; z-index: 1055; display: flex; align-items: center; justify-content: center;
+  padding: 1rem; background: rgba(0, 0, 0, .45);
+}
+.app-modal.d-none { display: none; }
+.app-modal-dialog { width: 100%; max-width: 440px; }
 
 @media (max-width: 767.98px) {
   .sidebar { min-height: auto; border-bottom: 1px solid var(--bs-border-color); }
