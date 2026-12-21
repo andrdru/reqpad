@@ -5,3 +5,4 @@
 /examples/custom/bin/
 /logs/
 /examples/logs/
+/.playwright-cli

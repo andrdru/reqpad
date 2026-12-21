@@ -48,8 +48,8 @@ type Deps struct {
 		ctx context.Context,
 		name string,
 		vars map[string]string,
+		runOpts engine.RunOptions,
 		onEvent func(engine.Event),
-		onLogCreated func(string),
 	) (engine.Result, error)
 }
 
@@ -238,6 +238,7 @@ func (a *API) routes() {
 	a.mux.HandleFunc("POST /api/runs", a.handleRunCreate)
 	a.mux.HandleFunc("GET /api/runs/{id}/events", a.handleRunEvents)
 	a.mux.HandleFunc("POST /api/runs/{id}/cancel", a.handleRunCancel)
+	a.mux.HandleFunc("POST /api/runs/{id}/next", a.handleRunNext)
 	a.mux.HandleFunc("GET /api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})

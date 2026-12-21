@@ -2,11 +2,13 @@ entrypoint: ../custom/run-custom.sh
 
 vars:
   API_URL: http://127.0.0.1:18080   # адрес тестового API (запустите examples/mockapi)
+  # ---
+  # ---
   COMPANY_ID: 12345                 # компания для запросов
+  X_CLIENT: reqpad                  # значение заголовка X-Client
   USER_ID: 0                        # заполнится первым шагом
   ORDER_ID: 0                       # заполнится вторым шагом
   REQUEST_ID: RAND_UUID()           # генератор: значение показано в форме
-  X_CLIENT: reqpad                  # значение заголовка X-Client
 
 steps:
   create_user:

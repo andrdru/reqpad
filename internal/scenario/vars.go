@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	varNumberRe  = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
-	callPrefixRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+	varNumberRe    = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
+	callPrefixRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+	varSeparatorRe = regexp.MustCompile(`^#\s*-{3,}\s*$`)
 )
 
 func parseVarsMapping(node *yaml.Node, lines []string) ([]Var, error) {

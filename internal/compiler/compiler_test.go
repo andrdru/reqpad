@@ -173,6 +173,46 @@ steps:
 	assertBashSyntax(t, script)
 }
 
+func TestCompileStartStepAndPause(t *testing.T) {
+	t.Parallel()
+
+	sc := parseScenario(t, `steps:
+  a:
+    script: |
+      echo a
+  b:
+    script: |
+      echo b
+  c:
+    script: |
+      echo c
+`)
+	reg := testRegistry(t)
+
+	if errs := scenario.Validate(sc, reg); len(errs) > 0 {
+		t.Fatalf("Validate: %v", errs)
+	}
+
+	if _, err := compiler.Compile(sc, compiler.Options{StartStep: "nope"}); !errors.Is(err, compiler.ErrCompile) {
+		t.Fatalf("err = %v, want ErrCompile", err)
+	}
+
+	script, err := compiler.Compile(sc, compiler.Options{StartStep: "b", PauseBetweenSteps: true})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+
+	wantTail := "if req_step_2; then :; else req_emit_run_done failed; exit 1; fi\n" +
+		"req_pause 'b'\n" +
+		"if req_step_3; then :; else req_emit_run_done failed; exit 1; fi\n" +
+		"req_emit_run_done success\n"
+	if !strings.HasSuffix(script, wantTail) {
+		t.Fatalf("script tail mismatch:\n%s", script)
+	}
+
+	assertBashSyntax(t, script)
+}
+
 func TestResolveEntrypoint(t *testing.T) {
 	t.Parallel()
 

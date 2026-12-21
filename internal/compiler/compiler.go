@@ -23,7 +23,9 @@ var ErrCompile = errors.New("compile error")
 
 // Options customizes compilation.
 type Options struct {
-	EntrypointFuncs []string // names of scenario entrypoint functions
+	EntrypointFuncs   []string // names of scenario entrypoint functions
+	StartStep         string   // scenario step to start from; empty runs from the first step
+	PauseBetweenSteps bool     // pause after each step until the control pipe receives a line
 }
 
 type gen struct {
@@ -38,6 +40,8 @@ type gen struct {
 
 	programs        map[int]*script.Program
 	entrypointFuncs []string
+	startIdx        int
+	pauseSteps      bool
 	callSeq         int
 	condSeq         int
 	cmdSeq          int
@@ -53,11 +57,18 @@ func Compile(sc *scenario.Scenario, opts Options) (string, error) {
 		return "", fmt.Errorf("compiler.Compile: %w: entrypoint functions without entrypoint", ErrCompile)
 	}
 
+	startIdx, err := stepIndex(sc, opts.StartStep)
+	if err != nil {
+		return "", fmt.Errorf("compiler.Compile: %w", err)
+	}
+
 	g := &gen{
 		sc:              sc,
 		top:             make(map[string]struct{}, len(sc.Vars)),
 		programs:        make(map[int]*script.Program, len(sc.Steps)),
 		entrypointFuncs: opts.EntrypointFuncs,
+		startIdx:        startIdx,
+		pauseSteps:      opts.PauseBetweenSteps,
 	}
 
 	for i := range sc.Vars {
@@ -98,6 +109,20 @@ func Compile(sc *scenario.Scenario, opts Options) (string, error) {
 	g.writeMain(&out)
 
 	return out.String(), nil
+}
+
+func stepIndex(sc *scenario.Scenario, name string) (int, error) {
+	if name == "" {
+		return 0, nil
+	}
+
+	for i := range sc.Steps {
+		if sc.Steps[i].Name == name {
+			return i, nil
+		}
+	}
+
+	return 0, fmt.Errorf("%w: unknown start step %q", ErrCompile, name)
 }
 
 func (g *gen) writeEntrypointDispatch() {
@@ -469,8 +494,12 @@ func (g *gen) writeLines(lines []string) {
 }
 
 func (g *gen) writeMain(out *strings.Builder) {
-	for i := range g.sc.Steps {
+	for i := g.startIdx; i < len(g.sc.Steps); i++ {
 		fmt.Fprintf(out, "if req_step_%d; then :; else req_emit_run_done failed; exit 1; fi\n", i+1)
+
+		if g.pauseSteps && i+1 < len(g.sc.Steps) {
+			fmt.Fprintf(out, "req_pause %s\n", shQuote(g.sc.Steps[i].Name))
+		}
 	}
 
 	out.WriteString("req_emit_run_done success\n")
@@ -629,6 +658,13 @@ req_emit_run_done() {
 req_step_fail() {
   REQ_ERR="$1"
   req_emit_step_done "failed" "$1"
+}
+
+req_pause() {
+  printf '{"type":"step_paused","step":"%s"}\n' "$(req_json_esc "$1")" >&3
+  if ! read -r _ <&4; then
+    exit 1
+  fi
 }
 
 req_run_fn() {

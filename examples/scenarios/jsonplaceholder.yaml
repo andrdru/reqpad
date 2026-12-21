@@ -1,5 +1,6 @@
 vars:
   API_URL: https://jsonplaceholder.typicode.com   # публичный тестовый API
+  # ---
   POST_ID: 1                                      # id поста для запросов
 
 steps:

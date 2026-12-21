@@ -84,18 +84,21 @@ type runRecord struct {
 	id      string
 	logPath string
 	cancel  context.CancelFunc
+	proceed chan struct{}
 
 	mu     sync.Mutex
 	events []engine.Event
 	done   bool
+	paused bool
 	notify chan struct{}
 }
 
-func newRunRecord(id, logPath string, cancel context.CancelFunc) *runRecord {
+func newRunRecord(id, logPath string, cancel context.CancelFunc, proceed chan struct{}) *runRecord {
 	return &runRecord{
 		id:      id,
 		logPath: logPath,
 		cancel:  cancel,
+		proceed: proceed,
 		notify:  make(chan struct{}),
 	}
 }
@@ -106,8 +109,14 @@ func (r *runRecord) append(ev engine.Event) {
 
 	r.events = append(r.events, ev)
 
-	if ev.Type() == "run_done" {
+	switch ev.Type() {
+	case "step_paused":
+		r.paused = true
+	case "step_started":
+		r.paused = false
+	case "run_done":
 		r.done = true
+		r.paused = false
 	}
 
 	close(r.notify)
@@ -119,9 +128,28 @@ func (r *runRecord) finish() {
 	defer r.mu.Unlock()
 
 	r.done = true
+	r.paused = false
 
 	close(r.notify)
 	r.notify = make(chan struct{})
+}
+
+func (r *runRecord) requestNext() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.done || !r.paused || r.proceed == nil {
+		return false
+	}
+
+	select {
+	case r.proceed <- struct{}{}:
+		r.paused = false
+
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *runRecord) isDone() bool {
@@ -143,8 +171,10 @@ func (r *runRecord) snapshot(from int) (events []engine.Event, done bool, notify
 }
 
 type runCreateRequest struct {
-	Scenario string            `json:"scenario"`
-	Vars     map[string]string `json:"vars"`
+	Scenario   string            `json:"scenario"`
+	Vars       map[string]string `json:"vars"`
+	StartStep  string            `json:"start_step"`
+	StepByStep bool              `json:"step_by_step"`
 }
 
 func (a *API) handleRunCreate(w http.ResponseWriter, r *http.Request) {
@@ -178,21 +208,33 @@ func (a *API) handleRunCreate(w http.ResponseWriter, r *http.Request) {
 	startedCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 
+	var proceed chan struct{}
+	if req.StepByStep {
+		proceed = make(chan struct{}, 1)
+	}
+
 	var rec *runRecord
+
+	runOpts := engine.RunOptions{
+		StartStep:         req.StartStep,
+		PauseBetweenSteps: req.StepByStep,
+		StepProceed:       proceed,
+		OnLogCreated: func(logPath string) {
+			id := strings.TrimSuffix(filepath.Base(logPath), logExt)
+			rec = newRunRecord(id, logPath, cancel, proceed)
+			a.runs.add(rec)
+
+			startedCh <- id
+		},
+	}
 
 	go func() {
 		defer a.runWG.Done()
 
-		_, err := a.deps.RunScenario(ctx, req.Scenario, req.Vars, func(ev engine.Event) {
+		_, err := a.deps.RunScenario(ctx, req.Scenario, req.Vars, runOpts, func(ev engine.Event) {
 			if rec != nil {
 				rec.append(ev)
 			}
-		}, func(logPath string) {
-			id := strings.TrimSuffix(filepath.Base(logPath), logExt)
-			rec = newRunRecord(id, logPath, cancel)
-			a.runs.add(rec)
-
-			startedCh <- id
 		})
 
 		if rec == nil {
@@ -291,6 +333,42 @@ func (a *API) handleRunCancel(w http.ResponseWriter, r *http.Request) {
 		rec.cancel()
 
 		writeJSON(w, http.StatusOK, map[string]string{"status": "canceling"})
+
+		return
+	}
+
+	if a.logExists(id) {
+		writeError(w, http.StatusConflict, "run is not active")
+
+		return
+	}
+
+	writeError(w, http.StatusNotFound, "run not found")
+}
+
+func (a *API) handleRunNext(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !runIDRe.MatchString(id) {
+		writeError(w, http.StatusNotFound, "run not found")
+
+		return
+	}
+
+	rec, ok := a.runs.get(id)
+	if ok {
+		if rec.isDone() {
+			writeError(w, http.StatusConflict, "run is not active")
+
+			return
+		}
+
+		if !rec.requestNext() {
+			writeError(w, http.StatusConflict, "run is not paused")
+
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]string{"status": "continued"})
 
 		return
 	}

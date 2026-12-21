@@ -93,8 +93,9 @@ func (r *EntrypointResolver) Resolve(
 	r.mu.Unlock()
 
 	if ok && cached.modTime.Equal(info.ModTime()) {
-		if err := checkEntrypointConflicts(absPath, cached.arities, reg); err != nil {
-			return Entrypoint{}, err
+		conflictErr := checkEntrypointConflicts(absPath, cached.arities, reg)
+		if conflictErr != nil {
+			return Entrypoint{}, conflictErr
 		}
 
 		return Entrypoint{Path: absPath, Arities: cached.arities}, nil
@@ -105,8 +106,9 @@ func (r *EntrypointResolver) Resolve(
 		return Entrypoint{}, fmt.Errorf("compiler.Resolve: %w: %w", ErrEntrypoint, err)
 	}
 
-	if err := checkEntrypointConflicts(absPath, arities, reg); err != nil {
-		return Entrypoint{}, err
+	conflictErr := checkEntrypointConflicts(absPath, arities, reg)
+	if conflictErr != nil {
+		return Entrypoint{}, conflictErr
 	}
 
 	r.mu.Lock()

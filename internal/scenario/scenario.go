@@ -120,6 +120,7 @@ type Scenario struct {
 	Entrypoint     string
 	EntrypointLine int
 	Vars           []Var
+	VarSeparators  []int
 	Steps          []Step
 }
 
@@ -226,6 +227,7 @@ func Parse(text, path string) (*Scenario, error) {
 			}
 
 			sc.Vars = vars
+			sc.VarSeparators = parseVarSeparators(lines, key.Line, nextTopLevelLine(root, i, len(lines)))
 		case keySteps:
 			steps, err := parseStepsMapping(val, lines)
 			if err != nil {
@@ -239,6 +241,39 @@ func Parse(text, path string) (*Scenario, error) {
 	}
 
 	return sc, nil
+}
+
+func nextTopLevelLine(root *yaml.Node, contentIdx, totalLines int) int {
+	if contentIdx+2 >= len(root.Content) {
+		return totalLines
+	}
+
+	lineIdx := root.Content[contentIdx+2].Line - 1
+	if lineIdx > totalLines {
+		return totalLines
+	}
+
+	return lineIdx
+}
+
+func parseVarSeparators(lines []string, startIdx, endIdx int) []int {
+	if startIdx < 0 {
+		startIdx = 0
+	}
+
+	if endIdx > len(lines) {
+		endIdx = len(lines)
+	}
+
+	var out []int
+
+	for i := startIdx; i < endIdx; i++ {
+		if varSeparatorRe.MatchString(strings.TrimSpace(lines[i])) {
+			out = append(out, i)
+		}
+	}
+
+	return out
 }
 
 func parseEntrypoint(node *yaml.Node) (string, error) {

@@ -75,9 +75,13 @@
             </div>
           </div>
           <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <select id="run-start-step" class="form-select form-select-sm run-start-step" title="С какого шага начать" aria-label="С какого шага начать"></select>
             <button id="btn-run" class="btn btn-primary" type="button">Запустить</button>
+            <button id="btn-run-step" class="btn btn-outline-primary" type="button" title="Выполнять по одному шагу с паузой">По шагам</button>
+            <button id="btn-next" class="btn btn-outline-success d-none" type="button">Следующий шаг</button>
             <button id="btn-save-vars" class="btn btn-outline-primary" type="button" title="Сохранить изменённые значения переменных в YAML">Сохранить</button>
             <button id="btn-add-var" class="btn btn-outline-secondary" type="button" title="Добавить новую переменную в YAML">+ Добавить переменную</button>
+            <button id="btn-add-separator" class="btn btn-outline-secondary" type="button" title="Добавить разделитель переменных (---)">+ Разделитель</button>
             <button id="btn-cancel" class="btn btn-danger d-none" type="button">Отменить</button>
             <span id="run-status" class="run-status small text-secondary"></span>
           </div>

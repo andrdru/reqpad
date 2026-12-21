@@ -94,6 +94,7 @@ func SaveVars(sc *Scenario, changed map[string]string) error {
 	}
 
 	sc.Vars = reparsed.Vars
+	sc.VarSeparators = reparsed.VarSeparators
 
 	return nil
 }

@@ -1520,6 +1520,325 @@ steps:
 	}
 }
 
+func TestScenarioVarsSeparators(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `vars:
+  A: 1
+  # ---
+  B: two
+steps:
+  s:
+    script: |
+      break
+`
+	ts.writeScenario("varssep", text)
+
+	var detail struct {
+		Version string `json:"version"`
+		Vars    []struct {
+			Name      string `json:"name"`
+			Separator bool   `json:"separator"`
+			Line      int    `json:"line"`
+		} `json:"vars"`
+	}
+
+	if status := ts.doJSON(http.MethodGet, "/api/scenarios/varssep", nil, &detail); status != http.StatusOK {
+		t.Fatalf("detail status = %d", status)
+	}
+
+	if len(detail.Vars) != 3 || detail.Vars[0].Name != "A" || !detail.Vars[1].Separator ||
+		detail.Vars[1].Line != 3 || detail.Vars[2].Name != "B" {
+		t.Fatalf("vars = %+v", detail.Vars)
+	}
+
+	var resp struct {
+		Version string `json:"version"`
+	}
+
+	status := ts.doJSON(http.MethodPost, "/api/scenarios/varssep/vars", map[string]any{
+		"vars":          map[string]string{},
+		"add_separator": true,
+		"version":       detail.Version,
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("add separator status = %d", status)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varssep.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	want := strings.Replace(text, "  B: two\n", "  B: two\n  # ---\n", 1)
+	if string(data) != want {
+		t.Fatalf("file mismatch:\n%s\nwant:\n%s", data, want)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varssep/vars", map[string]any{
+		"vars":             map[string]string{},
+		"remove_separator": 5,
+		"version":          resp.Version,
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("remove separator status = %d", status)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "varssep.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if string(data) != text {
+		t.Fatalf("file mismatch after remove:\n%s\nwant:\n%s", data, text)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varssep/vars", map[string]any{
+		"vars":             map[string]string{},
+		"remove_separator": 999,
+	}, nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("bad separator status = %d, want 400", status)
+	}
+
+	status = ts.doJSON(http.MethodPost, "/api/scenarios/varssep/vars", map[string]any{
+		"vars":   map[string]string{},
+		"remove": []string{"B"},
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("remove B status = %d", status)
+	}
+
+	data, err = os.ReadFile(filepath.Join(ts.scenariosDir, "varssep.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if !strings.Contains(string(data), "  # ---\n") {
+		t.Fatalf("separator must remain while vars exist:\n%s", data)
+	}
+}
+
+func TestRunStartStep(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+	ts.writeScenario("startstep", `vars:
+  X: 0
+steps:
+  one:
+    script: |
+      X = 5
+      assert "one": X == 5
+  two:
+    script: |
+      assert "two": X == 5
+`)
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs", map[string]any{
+		"scenario": "startstep", "start_step": "nope",
+	}, nil); status != http.StatusBadRequest {
+		t.Fatalf("bad start step status = %d, want 400", status)
+	}
+
+	var created struct {
+		RunID string `json:"run_id"`
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs", map[string]any{
+		"scenario": "startstep", "vars": map[string]string{"X": "5"}, "start_step": "two",
+	}, &created); status != http.StatusOK {
+		t.Fatalf("run create status = %d", status)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	resp, events := ts.openSSE(ctx, "/api/runs/"+created.RunID+"/events")
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close sse body: %v", cerr)
+		}
+	}()
+
+	var started []string
+
+	for ev := range events {
+		if ev.Event == "step_started" {
+			step, _ := ev.Data["step"].(string)
+			started = append(started, step)
+		}
+
+		if ev.Event == "run_done" {
+			if ev.Data["status"] != "success" {
+				t.Fatalf("run_done = %+v", ev.Data)
+			}
+
+			break
+		}
+	}
+
+	if strings.Join(started, ",") != "two" {
+		t.Fatalf("started steps = %v, want two", started)
+	}
+}
+
+func TestRunStepByStep(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+	ts.writeScenario("stepbystep", `steps:
+  one:
+    script: |
+      assert "one": 1 == 1
+  two:
+    script: |
+      assert "two": 1 == 1
+  three:
+    script: |
+      assert "three": 1 == 1
+`)
+
+	var created struct {
+		RunID string `json:"run_id"`
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs", map[string]any{
+		"scenario": "stepbystep", "step_by_step": true,
+	}, &created); status != http.StatusOK {
+		t.Fatalf("run create status = %d", status)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	resp, events := ts.openSSE(ctx, "/api/runs/"+created.RunID+"/events")
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close sse body: %v", cerr)
+		}
+	}()
+
+	if ev := waitSSE(t, events, "step_paused", 5*time.Second); ev.Data["step"] != "one" {
+		t.Fatalf("first pause = %+v, want one", ev.Data)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs/"+created.RunID+"/next", nil, nil); status != http.StatusOK {
+		t.Fatalf("next status = %d", status)
+	}
+
+	if ev := waitSSE(t, events, "step_paused", 5*time.Second); ev.Data["step"] != "two" {
+		t.Fatalf("second pause = %+v, want two", ev.Data)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs/"+created.RunID+"/next", nil, nil); status != http.StatusOK {
+		t.Fatalf("second next status = %d", status)
+	}
+
+	for ev := range events {
+		if ev.Event == "run_done" {
+			if ev.Data["status"] != "success" {
+				t.Fatalf("run_done = %+v", ev.Data)
+			}
+
+			break
+		}
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs/"+created.RunID+"/next", nil, nil); status != http.StatusConflict {
+		t.Fatalf("next finished status = %d, want 409", status)
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs/unknown-id/next", nil, nil); status != http.StatusNotFound {
+		t.Fatalf("next unknown status = %d, want 404", status)
+	}
+}
+
+func TestScenarioVarsOrder(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+
+	text := `vars:
+  A: 1  # first
+  # ---
+  B: two
+steps:
+  s:
+    script: |
+      break
+`
+	ts.writeScenario("varsorder", text)
+
+	var detail struct {
+		Version string `json:"version"`
+		Vars    []struct {
+			Name      string `json:"name"`
+			Separator bool   `json:"separator"`
+			Line      int    `json:"line"`
+		} `json:"vars"`
+	}
+
+	if status := ts.doJSON(http.MethodGet, "/api/scenarios/varsorder", nil, &detail); status != http.StatusOK {
+		t.Fatalf("detail status = %d", status)
+	}
+
+	var resp struct {
+		Version string `json:"version"`
+	}
+
+	status := ts.doJSON(http.MethodPost, "/api/scenarios/varsorder/vars", map[string]any{
+		"vars":    map[string]string{},
+		"order":   []string{"B", "#3", "A"},
+		"version": detail.Version,
+	}, &resp)
+	if status != http.StatusOK {
+		t.Fatalf("order status = %d", status)
+	}
+
+	data, err := os.ReadFile(filepath.Join(ts.scenariosDir, "varsorder.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	want := `vars:
+  B: two
+  # ---
+  A: 1  # first
+steps:
+  s:
+    script: |
+      break
+`
+	if string(data) != want {
+		t.Fatalf("file mismatch:\n%s\nwant:\n%s", data, want)
+	}
+
+	if status := ts.doJSON(http.MethodGet, "/api/scenarios/varsorder", nil, &detail); status != http.StatusOK {
+		t.Fatalf("detail after status = %d", status)
+	}
+
+	if len(detail.Vars) != 3 || detail.Vars[0].Name != "B" || !detail.Vars[1].Separator || detail.Vars[2].Name != "A" {
+		t.Fatalf("vars after order = %+v", detail.Vars)
+	}
+
+	badRequests := []map[string]any{
+		{"vars": map[string]string{}, "order": []string{"B"}, "version": resp.Version},
+		{"vars": map[string]string{}, "order": []string{"B", "B", "A"}, "version": resp.Version},
+		{"vars": map[string]string{}, "order": []string{"B", "#99", "A"}, "version": resp.Version},
+		{"vars": map[string]string{}, "order": []string{"X", "#3", "A"}, "version": resp.Version},
+		{"vars": map[string]string{}, "order": []string{"B", "#3", "A"}, "add_separator": true, "version": resp.Version},
+	}
+
+	for i, body := range badRequests {
+		if status := ts.doJSON(http.MethodPost, "/api/scenarios/varsorder/vars", body, nil); status != http.StatusBadRequest {
+			t.Fatalf("bad order %d status = %d, want 400", i, status)
+		}
+	}
+}
+
 func TestScenarioVarsRemove(t *testing.T) {
 	t.Parallel()
 

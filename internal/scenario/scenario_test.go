@@ -170,6 +170,39 @@ func TestLoadCanonical(t *testing.T) {
 	}
 }
 
+func TestParseVarSeparators(t *testing.T) {
+	t.Parallel()
+
+	text := `vars:
+  A: 1
+  # ---
+  B: two
+  # --
+  # ---
+  C: 3
+
+steps:
+  s:
+    script: |
+      echo "# ---"
+`
+	sc, err := scenario.Parse(text, "")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	want := []int{2, 5}
+	if len(sc.VarSeparators) != len(want) {
+		t.Fatalf("separators = %v, want %v", sc.VarSeparators, want)
+	}
+
+	for i, lineIdx := range want {
+		if sc.VarSeparators[i] != lineIdx {
+			t.Fatalf("separators = %v, want %v", sc.VarSeparators, want)
+		}
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	t.Parallel()
 

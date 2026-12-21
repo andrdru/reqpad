@@ -91,7 +91,15 @@ func New(opts Options) *App {
 		ScenariosDir: opts.ScenariosDir,
 		LogsDir:      opts.LogsDir,
 		Registry:     registry,
-		RunScenario:  a.RunScenarioWithLog,
+		RunScenario: func(
+			ctx context.Context,
+			name string,
+			vars map[string]string,
+			runOpts engine.RunOptions,
+			onEvent func(engine.Event),
+		) (engine.Result, error) {
+			return a.RunScenarioWithOptions(ctx, name, vars, onEvent, runOpts)
+		},
 	})
 	a.handler = a.api.Handler()
 
@@ -207,6 +215,17 @@ func (a *App) RunScenarioWithLog(
 	onEvent func(engine.Event),
 	onLogCreated func(string),
 ) (engine.Result, error) {
+	return a.RunScenarioWithOptions(ctx, name, vars, onEvent, engine.RunOptions{OnLogCreated: onLogCreated})
+}
+
+// RunScenarioWithOptions is RunScenario with run options such as start step and step-by-step mode.
+func (a *App) RunScenarioWithOptions(
+	ctx context.Context,
+	name string,
+	vars map[string]string,
+	onEvent func(engine.Event),
+	runOpts engine.RunOptions,
+) (engine.Result, error) {
 	if err := a.initError(); err != nil {
 		return engine.Result{}, err
 	}
@@ -222,7 +241,7 @@ func (a *App) RunScenarioWithLog(
 		return engine.Result{}, fmt.Errorf("app.RunScenario: %w", err)
 	}
 
-	res, err := a.runner.RunWithOptions(ctx, sc, vars, onEvent, engine.RunOptions{OnLogCreated: onLogCreated})
+	res, err := a.runner.RunWithOptions(ctx, sc, vars, onEvent, runOpts)
 	if err != nil {
 		return res, fmt.Errorf("app.RunScenario: %w", err)
 	}

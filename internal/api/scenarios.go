@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/andrdru/reqpad/internal/compiler"
@@ -27,6 +28,8 @@ const (
 )
 
 var callExprRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(.*\)$`)
+
+const varSeparatorLine = "  # ---"
 
 type scenarioListItem struct {
 	Name   string   `json:"name"`
@@ -45,6 +48,7 @@ type varDTO struct {
 	FormType   string  `json:"form_type"`
 	Comment    *string `json:"comment"`
 	Generator  bool    `json:"generator"`
+	Separator  bool    `json:"separator"`
 	Line       int     `json:"line"`
 }
 
@@ -76,10 +80,13 @@ type newVarRequest struct {
 }
 
 type saveVarsRequest struct {
-	Vars    map[string]string `json:"vars"`
-	Add     []newVarRequest   `json:"add"`
-	Remove  []string          `json:"remove"`
-	Version string            `json:"version"`
+	Vars            map[string]string `json:"vars"`
+	Add             []newVarRequest   `json:"add"`
+	Remove          []string          `json:"remove"`
+	Order           []string          `json:"order"`
+	AddSeparator    bool              `json:"add_separator"`
+	RemoveSeparator *int              `json:"remove_separator"`
+	Version         string            `json:"version"`
 }
 
 type saveVarsResponse struct {
@@ -350,7 +357,20 @@ func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Order) > 0 {
+		a.handleScenarioVarsOrder(w, r, path, data, sc, req)
+
+		return
+	}
+
 	removedNames, removedSet, err := buildVarRemovals(sc, req.Remove)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	removedSepLines, err := buildSeparatorRemoval(sc, req.RemoveSeparator)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
@@ -384,16 +404,21 @@ func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.AddSeparator {
+		addedLines = append(addedLines, varSeparatorLine)
+	}
+
 	sort.Strings(addedNames)
 
-	lines, err = applyVarLineEdits(lines, sc, addedLines, removedSet)
+	lines, err = applyVarLineEdits(lines, sc, addedLines, removedSet, removedSepLines)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 
 		return
 	}
 
-	if len(savedNames) == 0 && len(addedNames) == 0 && len(removedNames) == 0 {
+	if len(savedNames) == 0 && len(addedNames) == 0 && len(removedNames) == 0 &&
+		!req.AddSeparator && len(removedSepLines) == 0 {
 		writeJSON(w, http.StatusOK, saveVarsResponse{
 			Saved: savedNames, Added: addedNames, Removed: removedNames, Version: scenarioVersion(data),
 		})
@@ -403,7 +428,7 @@ func (a *API) handleScenarioVarsSave(w http.ResponseWriter, r *http.Request) {
 
 	newText := strings.Join(lines, "\n")
 
-	validationErrors, ok := a.writeScenarioText(w, r, path, newText, len(removedNames) > 0)
+	validationErrors, ok := a.writeScenarioText(w, r, path, newText, len(removedNames) > 0 || req.RemoveSeparator != nil)
 	if !ok {
 		return
 	}
@@ -456,6 +481,141 @@ func buildNewVarLines(sc *scenario.Scenario, add []newVarRequest) (addedLines []
 	return addedLines, addedNames, nil
 }
 
+func (a *API) handleScenarioVarsOrder(
+	w http.ResponseWriter,
+	r *http.Request,
+	path string,
+	data []byte,
+	sc *scenario.Scenario,
+	req saveVarsRequest,
+) {
+	if len(req.Vars) > 0 || len(req.Add) > 0 || len(req.Remove) > 0 || req.AddSeparator || req.RemoveSeparator != nil {
+		writeError(w, http.StatusBadRequest, "order cannot be combined with other changes")
+
+		return
+	}
+
+	lines := strings.Split(string(data), "\n")
+
+	reordered, err := reorderVarLines(lines, sc, req.Order)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	newText := strings.Join(reordered, "\n")
+
+	if _, ok := a.writeScenarioText(w, r, path, newText, true); !ok {
+		return
+	}
+
+	writeJSON(w, http.StatusOK, saveVarsResponse{
+		Saved: []string{}, Added: []string{}, Removed: []string{}, Version: scenarioVersion([]byte(newText)),
+	})
+}
+
+func reorderVarLines(lines []string, sc *scenario.Scenario, order []string) ([]string, error) {
+	if len(order) != len(sc.Vars)+len(sc.VarSeparators) {
+		return nil, fmt.Errorf("%w: order must include every variable and separator", ErrInvalidRequest)
+	}
+
+	lineForToken := make([]string, 0, len(order))
+	seen := make(map[string]struct{}, len(order))
+
+	for _, token := range order {
+		if strings.HasPrefix(token, "#") {
+			lineNum, err := strconv.Atoi(strings.TrimPrefix(token, "#"))
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid separator token %q", ErrInvalidRequest, token)
+			}
+
+			lineIdx := lineNum - 1
+			if !slices.Contains(sc.VarSeparators, lineIdx) {
+				return nil, fmt.Errorf("%w: unknown separator %q", ErrInvalidRequest, token)
+			}
+
+			key := "sep:" + strconv.Itoa(lineIdx)
+			if _, dup := seen[key]; dup {
+				return nil, fmt.Errorf("%w: duplicate order item %q", ErrInvalidRequest, token)
+			}
+
+			seen[key] = struct{}{}
+
+			lineForToken = append(lineForToken, lines[lineIdx])
+
+			continue
+		}
+
+		v, ok := sc.Var(token)
+		if !ok {
+			return nil, fmt.Errorf("%w: unknown variable %q", ErrInvalidRequest, token)
+		}
+
+		key := "var:" + token
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate order item %q", ErrInvalidRequest, token)
+		}
+
+		seen[key] = struct{}{}
+
+		lineForToken = append(lineForToken, lines[v.LineIndex])
+	}
+
+	tracked := make(map[int]struct{}, len(sc.Vars)+len(sc.VarSeparators))
+	firstIdx := -1
+
+	for i := range sc.Vars {
+		idx := sc.Vars[i].LineIndex
+		tracked[idx] = struct{}{}
+
+		if firstIdx < 0 || idx < firstIdx {
+			firstIdx = idx
+		}
+	}
+
+	for _, idx := range sc.VarSeparators {
+		tracked[idx] = struct{}{}
+
+		if firstIdx < 0 || idx < firstIdx {
+			firstIdx = idx
+		}
+	}
+
+	if firstIdx < 0 {
+		return nil, fmt.Errorf("%w: scenario has no variables to reorder", ErrInvalidRequest)
+	}
+
+	out := make([]string, 0, len(lines))
+
+	for i, line := range lines {
+		if i == firstIdx {
+			out = append(out, lineForToken...)
+		}
+
+		if _, ok := tracked[i]; ok {
+			continue
+		}
+
+		out = append(out, line)
+	}
+
+	return out, nil
+}
+
+func buildSeparatorRemoval(sc *scenario.Scenario, line *int) (map[int]struct{}, error) {
+	if line == nil {
+		return map[int]struct{}{}, nil
+	}
+
+	lineIdx := *line - 1
+	if !slices.Contains(sc.VarSeparators, lineIdx) {
+		return nil, fmt.Errorf("%w: unknown separator line %d", ErrInvalidRequest, *line)
+	}
+
+	return map[int]struct{}{lineIdx: {}}, nil
+}
+
 func buildVarRemovals(sc *scenario.Scenario, raw []string) (removed []string, removedSet map[string]struct{}, err error) {
 	removed = make([]string, 0, len(raw))
 	removedSet = make(map[string]struct{}, len(raw))
@@ -479,8 +639,14 @@ func buildVarRemovals(sc *scenario.Scenario, raw []string) (removed []string, re
 	return removed, removedSet, nil
 }
 
-func applyVarLineEdits(lines []string, sc *scenario.Scenario, addedLines []string, removedSet map[string]struct{}) ([]string, error) {
-	removedLines := make(map[int]struct{}, len(removedSet))
+func applyVarLineEdits(
+	lines []string,
+	sc *scenario.Scenario,
+	addedLines []string,
+	removedSet map[string]struct{},
+	removedSepLines map[int]struct{},
+) ([]string, error) {
+	removedLines := make(map[int]struct{}, len(removedSet)+len(removedSepLines))
 	remainingVars := 0
 	lastRemainingIdx := -1
 
@@ -496,6 +662,24 @@ func applyVarLineEdits(lines []string, sc *scenario.Scenario, addedLines []strin
 
 		if v.LineIndex > lastRemainingIdx {
 			lastRemainingIdx = v.LineIndex
+		}
+	}
+
+	for _, lineIdx := range sc.VarSeparators {
+		if _, removed := removedSepLines[lineIdx]; removed {
+			removedLines[lineIdx] = struct{}{}
+
+			continue
+		}
+
+		if remainingVars == 0 {
+			removedLines[lineIdx] = struct{}{}
+
+			continue
+		}
+
+		if lineIdx > lastRemainingIdx {
+			lastRemainingIdx = lineIdx
 		}
 	}
 
@@ -947,7 +1131,7 @@ func (a *API) buildScenarioDTO(
 		Name:       name,
 		Version:    a.scenarioVersionFor(name),
 		Entrypoint: entrypoint,
-		Vars:       a.varsDTO(ctx, sc.Vars, ep, &errs),
+		Vars:       a.formVarsDTO(ctx, sc, ep, &errs),
 		Steps:      make([]stepDTO, 0, len(sc.Steps)),
 	}
 
@@ -966,6 +1150,23 @@ func (a *API) buildScenarioDTO(
 	dto.Errors = errs
 
 	return dto
+}
+
+func (a *API) formVarsDTO(
+	ctx context.Context,
+	sc *scenario.Scenario,
+	ep compiler.Entrypoint,
+	errs *[]string,
+) []varDTO {
+	out := a.varsDTO(ctx, sc.Vars, ep, errs)
+
+	for _, lineIdx := range sc.VarSeparators {
+		out = append(out, varDTO{Separator: true, Line: lineIdx + 1})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Line < out[j].Line })
+
+	return out
 }
 
 func (a *API) varsDTO(

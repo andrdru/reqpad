@@ -53,6 +53,12 @@ type Options struct {
 type RunOptions struct {
 	// OnLogCreated is called synchronously once before the process starts and must not block.
 	OnLogCreated func(logPath string)
+	// StartStep is the scenario step to start from; empty runs from the first step.
+	StartStep string
+	// PauseBetweenSteps pauses after each step and waits for a signal on StepProceed.
+	PauseBetweenSteps bool
+	// StepProceed resumes a paused run; required when PauseBetweenSteps is set.
+	StepProceed <-chan struct{}
 }
 
 // Runner compiles and runs scenarios with real bash, curl and jq.
@@ -121,7 +127,21 @@ func (r *Runner) RunWithOptions(
 		return Result{}, fmt.Errorf("engine.Run: %w: %w", ErrInvalidScenario, errors.Join(errs...))
 	}
 
-	scriptText, err := compiler.Compile(sc, compiler.Options{EntrypointFuncs: entrypointFuncs(ep)})
+	if runOpts.StartStep != "" {
+		if _, ok := sc.Step(runOpts.StartStep); !ok {
+			return Result{}, fmt.Errorf("engine.Run: %w: unknown start step %q", ErrInvalidScenario, runOpts.StartStep)
+		}
+	}
+
+	if runOpts.PauseBetweenSteps && runOpts.StepProceed == nil {
+		return Result{}, fmt.Errorf("engine.Run: %w: step-by-step mode requires a proceed channel", ErrInvalidScenario)
+	}
+
+	scriptText, err := compiler.Compile(sc, compiler.Options{
+		EntrypointFuncs:   entrypointFuncs(ep),
+		StartStep:         runOpts.StartStep,
+		PauseBetweenSteps: runOpts.PauseBetweenSteps,
+	})
 	if err != nil {
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
 	}
@@ -167,7 +187,7 @@ func (r *Runner) RunWithOptions(
 		runOpts.OnLogCreated(logPath)
 	}
 
-	res, err := r.exec(ctx, sc, scriptText, reqBin, ep.Path, vars, runTmpDir, logFile, onEvent)
+	res, err := r.exec(ctx, sc, scriptText, reqBin, ep.Path, vars, runTmpDir, logFile, onEvent, runOpts)
 
 	if removeErr := os.RemoveAll(runTmpDir); removeErr != nil {
 		if err == nil {
@@ -262,6 +282,7 @@ func (r *Runner) exec(
 	runTmpDir string,
 	logFile *os.File,
 	onEvent func(Event),
+	runOpts RunOptions,
 ) (Result, error) {
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -281,9 +302,22 @@ func (r *Runner) exec(
 		return Result{}, fmt.Errorf("engine.exec: %w", err)
 	}
 
+	var controlR, controlW *os.File
+	if runOpts.PauseBetweenSteps {
+		controlR, controlW, err = os.Pipe()
+		if err != nil {
+			return Result{}, fmt.Errorf("engine.exec: %w", closePipes(err, pr, pw, errR, errW))
+		}
+	}
+
+	extraFiles := []*os.File{pw}
+	if controlR != nil {
+		extraFiles = append(extraFiles, controlR)
+	}
+
 	cmd := exec.CommandContext(ctx, "bash", "-c", scriptText)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.ExtraFiles = []*os.File{pw}
+	cmd.ExtraFiles = extraFiles
 	cmd.Stderr = errW
 
 	overrides := make(map[string]string, len(vars)+2)
@@ -299,15 +333,21 @@ func (r *Runner) exec(
 	cmd.Env = mergeEnv(os.Environ(), overrides)
 
 	if err := cmd.Start(); err != nil {
-		return Result{}, fmt.Errorf("engine.exec: %w", closePipes(err, pr, pw, errR, errW))
+		return Result{}, fmt.Errorf("engine.exec: %w", closePipes(err, pr, pw, errR, errW, controlR, controlW))
+	}
+
+	if controlR != nil {
+		if closeErr := controlR.Close(); closeErr != nil {
+			return Result{}, fmt.Errorf("engine.exec: %w", abortStarted(cmd, closeErr, pr, errR, errW, controlW))
+		}
 	}
 
 	if closeErr := pw.Close(); closeErr != nil {
-		return Result{}, fmt.Errorf("engine.exec: %w", abortStarted(cmd, closeErr, pr, errR, errW))
+		return Result{}, fmt.Errorf("engine.exec: %w", abortStarted(cmd, closeErr, pr, errR, errW, controlW))
 	}
 
 	if closeErr := errW.Close(); closeErr != nil {
-		return Result{}, fmt.Errorf("engine.exec: %w", abortStarted(cmd, closeErr, pr, errR, nil))
+		return Result{}, fmt.Errorf("engine.exec: %w", abortStarted(cmd, closeErr, pr, errR, nil, controlW))
 	}
 
 	stderrBuf := &limitedBuffer{limit: maxStderrBytes}
@@ -358,10 +398,19 @@ func (r *Runner) exec(
 
 	ctxDone := ctx.Done()
 
+	var proceedCh <-chan struct{}
+	if controlW != nil {
+		proceedCh = runOpts.StepProceed
+	}
+
 	var drainTimer <-chan time.Time
 
 	for !procDone || !readerDone {
 		select {
+		case <-proceedCh:
+			if _, werr := controlW.WriteString("\n"); werr != nil && run.sink.logErr == nil {
+				run.sink.logErr = werr
+			}
 		case data, ok := <-linesCh:
 			if !ok {
 				readerDone = true
@@ -409,6 +458,12 @@ func (r *Runner) exec(
 	}
 
 	closePR()
+
+	if controlW != nil {
+		if closeErr := controlW.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) && run.sink.logErr == nil {
+			run.sink.logErr = closeErr
+		}
+	}
 
 	if closeErr := errR.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) && run.sink.logErr == nil {
 		run.sink.logErr = closeErr
@@ -481,7 +536,7 @@ func closePipes(cause error, files ...*os.File) error {
 	return err
 }
 
-func abortStarted(cmd *exec.Cmd, cause error, pr, errR, errW *os.File) error {
+func abortStarted(cmd *exec.Cmd, cause error, files ...*os.File) error {
 	err := cause
 
 	if kerr := killGroup(cmd.Process.Pid); kerr != nil {
@@ -492,7 +547,7 @@ func abortStarted(cmd *exec.Cmd, cause error, pr, errR, errW *os.File) error {
 		err = errors.Join(err, waitErr)
 	}
 
-	return closePipes(err, pr, errR, errW)
+	return closePipes(err, files...)
 }
 
 type limitedBuffer struct {

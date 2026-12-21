@@ -1,7 +1,7 @@
 (() => {
   const EVENT_TYPES = [
     'step_started', 'request', 'response', 'var_set', 'assert',
-    'step_done', 'persisted', 'vars_save_skipped', 'run_done',
+    'step_paused', 'step_done', 'persisted', 'vars_save_skipped', 'run_done',
   ];
 
   const MAX_LOG_LINES = 5000;
@@ -18,6 +18,8 @@
     logs: { list: [], active: null, text: '', token: 0 },
     import: { roles: {}, fields: [], yaml: '', token: 0 },
     editor: null,
+    dragVarIndex: null,
+    editorDragIndex: null,
   };
 
   const HIGHLIGHT_RE = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|((?<!:)\/\/[^\n]*)|\$\{[^}]*\}|\b(if|else|assert|break|fail|exists|contains|matches|true|false|STATUS|OUT|EXIT|HEADER)\b|\b([A-Z][A-Z0-9_]*)(?=\s*=(?!=))|\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()|\b(curl|jq)\b/g;
@@ -215,6 +217,7 @@ steps:
     if (name !== state.currentName || token !== state.viewToken) return;
     state.current = detail;
     renderScenarioHeader();
+    renderStartStepOptions();
     renderVarsForm();
   }
 
@@ -232,28 +235,89 @@ steps:
     }
   }
 
+  function renderStartStepOptions() {
+    const select = byId('run-start-step');
+    const previous = select.value;
+    select.innerHTML = '';
+    const first = document.createElement('option');
+    first.value = '';
+    first.textContent = 'С начала';
+    select.appendChild(first);
+    for (const step of (state.current && state.current.steps) || []) {
+      const opt = document.createElement('option');
+      opt.value = step.name;
+      opt.textContent = step.name;
+      select.appendChild(opt);
+    }
+    if (previous && Array.from(select.options).some((opt) => opt.value === previous)) {
+      select.value = previous;
+    }
+  }
+
   function renderVarsForm() {
     const form = byId('vars-form');
     form.innerHTML = '';
     const vars = state.current.vars || [];
-    for (const v of vars) {
+    for (let idx = 0; idx < vars.length; idx += 1) {
+      const v = vars[idx];
       const col = document.createElement('div');
-      col.className = 'col-12 col-sm-6 col-xl-4';
+      col.className = 'col-12 vars-item';
+      col.addEventListener('dragover', (ev) => {
+        if (state.dragVarIndex === null || state.dragVarIndex === idx) return;
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = 'move';
+        clearDragClasses();
+        col.classList.add('drag-over');
+      });
+      col.addEventListener('dragleave', () => col.classList.remove('drag-over'));
+      col.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        const from = state.dragVarIndex;
+        state.dragVarIndex = null;
+        clearDragClasses();
+        if (from === null || from === idx) return;
+        reorderVars(from, idx);
+      });
+
+      if (v.separator) {
+        const sep = document.createElement('div');
+        sep.className = 'vars-separator d-flex align-items-center gap-2';
+        sep.dataset.separatorLine = v.line;
+        sep.appendChild(createDragHandle(idx, col));
+        const hr = document.createElement('hr');
+        hr.className = 'flex-grow-1 my-1';
+        sep.appendChild(hr);
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-outline-danger btn-sm py-0 px-2';
+        delBtn.textContent = '×';
+        delBtn.title = 'Убрать разделитель';
+        delBtn.addEventListener('click', () => deleteSeparator(v.line));
+        sep.appendChild(delBtn);
+        col.appendChild(sep);
+        form.appendChild(col);
+        continue;
+      }
+
       const field = document.createElement('div');
-      field.className = 'card field h-100';
+      field.className = 'card field';
       field.dataset.var = v.name;
       const cardBody = document.createElement('div');
-      cardBody.className = 'card-body p-2 d-flex flex-column gap-2';
+      cardBody.className = 'card-body p-2 d-flex flex-column flex-md-row align-items-md-center gap-2';
+      cardBody.appendChild(createDragHandle(idx, col));
 
+      const labelWrap = document.createElement('div');
+      labelWrap.className = 'var-label';
       const label = document.createElement('label');
-      label.className = 'form-label small fw-semibold mb-0';
+      label.className = 'form-label small fw-semibold mb-0 d-block';
       label.htmlFor = 'var-' + v.name;
-      label.innerHTML = esc(v.name) +
-        (v.comment ? ' <span class="text-secondary fw-normal d-block small">' + esc(v.comment) + '</span>' : '');
-      cardBody.appendChild(label);
+      label.innerHTML = '<span class="font-monospace d-block">' + esc(v.name) + '</span>' +
+        (v.comment ? '<span class="text-secondary fw-normal small d-block">' + esc(v.comment) + '</span>' : '');
+      labelWrap.appendChild(label);
+      cardBody.appendChild(labelWrap);
 
       const control = document.createElement('div');
-      control.className = 'd-flex align-items-center gap-2';
+      control.className = 'd-flex align-items-center gap-2 flex-grow-1';
 
       let input;
       if (v.form_type === 'checkbox') {
@@ -264,7 +328,7 @@ steps:
       } else {
         input = document.createElement('input');
         input.type = v.form_type === 'number' ? 'number' : 'text';
-        input.className = 'form-control form-control-sm font-monospace';
+        input.className = 'form-control form-control-sm font-monospace flex-grow-1';
         input.value = v.value;
         if (v.form_type === 'number') input.step = 'any';
       }
@@ -302,6 +366,65 @@ steps:
       field.appendChild(cardBody);
       col.appendChild(field);
       form.appendChild(col);
+    }
+  }
+
+  function createDragHandle(idx, col) {
+    const handle = document.createElement('button');
+    handle.type = 'button';
+    handle.className = 'btn btn-link btn-sm p-0 vars-drag-handle';
+    handle.title = 'Перетащить';
+    handle.textContent = '⋮⋮';
+    handle.draggable = true;
+    handle.addEventListener('dragstart', (ev) => {
+      state.dragVarIndex = idx;
+      ev.dataTransfer.effectAllowed = 'move';
+      ev.dataTransfer.setData('text/plain', String(idx));
+      col.classList.add('dragging');
+    });
+    handle.addEventListener('dragend', () => {
+      state.dragVarIndex = null;
+      clearDragClasses();
+    });
+    return handle;
+  }
+
+  function clearDragClasses() {
+    document.querySelectorAll('#vars-form .vars-item').forEach((item) => {
+      item.classList.remove('dragging');
+      item.classList.remove('drag-over');
+    });
+  }
+
+  async function reorderVars(from, to) {
+    if (!state.current || !Array.isArray(state.current.vars)) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const formValues = collectVars();
+    const vars = [...state.current.vars];
+    const moved = vars.splice(from, 1)[0];
+    vars.splice(to, 0, moved);
+    state.current.vars = vars;
+    renderVarsForm();
+    for (const [name, value] of Object.entries(formValues)) setFieldValue(name, value);
+    const order = vars.map((v) => (v.separator ? '#' + v.line : v.name));
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: {},
+        order,
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      if (state.current && resp.version) state.current.version = resp.version;
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [name, value] of Object.entries(formValues)) setFieldValue(name, value);
+    } catch (err) {
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      toast(err.message);
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [name, value] of Object.entries(formValues)) setFieldValue(name, value);
     }
   }
 
@@ -379,6 +502,50 @@ steps:
     }
   }
 
+  async function addSeparator() {
+    if (!state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const formValues = collectVars();
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: {},
+        add_separator: true,
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      if (state.current && resp.version) state.current.version = resp.version;
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [varName, value] of Object.entries(formValues)) setFieldValue(varName, value);
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    }
+  }
+
+  async function deleteSeparator(line) {
+    if (!state.currentName) return;
+    const confirmed = await askConfirm('Удалить разделитель', 'Убрать разделитель переменных?');
+    if (!confirmed || !state.currentName) return;
+    const scenarioName = state.currentName;
+    const token = state.viewToken;
+    const formValues = collectVars();
+    try {
+      const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/vars', {
+        vars: {},
+        remove_separator: line,
+        version: state.current ? state.current.version : undefined,
+      });
+      if (scenarioName !== state.currentName || token !== state.viewToken) return;
+      if (state.current && resp.version) state.current.version = resp.version;
+      await loadScenarioDetail();
+      if (scenarioName !== state.currentName || token !== state.viewToken || !state.current) return;
+      for (const [varName, value] of Object.entries(formValues)) setFieldValue(varName, value);
+    } catch (err) {
+      if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
+    }
+  }
+
   function collectVars() {
     const vars = {};
     document.querySelectorAll('#vars-form input[data-var]').forEach((input) => {
@@ -394,7 +561,7 @@ steps:
   function newRunState() {
     return {
       steps: new Map(), order: [], changed: new Map(), persisted: new Set(), skipped: new Set(),
-      initial: {}, topNames: new Set(), active: true, finished: false,
+      initial: {}, topNames: new Set(), active: true, finished: false, paused: false, stepByStep: false,
     };
   }
 
@@ -411,6 +578,7 @@ steps:
 
   function applyEvent(stepState, ev, live) {
     if (ev.type === 'step_started') {
+      stepState.paused = false;
       ensureStep(stepState, ev.step, ev.line);
       return;
     }
@@ -461,11 +629,16 @@ steps:
           text: 'Не сохранено (файл изменён вручную): ' + (ev.vars || []).join(', '),
         });
         break;
+      case 'step_paused':
+        stepState.paused = true;
+        step.items.push({ type: 'note', kind: 'info', text: 'Пауза — ожидание следующего шага' });
+        break;
       case 'step_done':
         step.status = ev.status;
         step.error = ev.error || '';
         break;
       case 'run_done':
+        stepState.paused = false;
         step.runStatus = ev.status;
         if (ev.status === 'success') step.status = 'done';
         else if (ev.status === 'canceled') step.status = 'stopped';
@@ -544,7 +717,7 @@ steps:
           block.classList.add(item.passed ? 'msg-ok' : 'msg-err');
           block.innerHTML = '<div class="event-title">' + (item.passed ? '✓ ' : '✗ ') + esc(item.name || '') + '</div>';
         } else if (item.type === 'note') {
-          block.classList.add('msg-' + (item.kind === 'ok' ? 'ok' : item.kind === 'warn' ? 'warn' : 'err'));
+          block.classList.add('msg-' + (item.kind || 'err'));
           block.innerHTML = '<pre>' + esc(item.text) + '</pre>';
         }
         body.appendChild(block);
@@ -574,7 +747,10 @@ steps:
     byId('run-status').textContent = '';
     byId('run-status').className = 'run-status small text-secondary';
     byId('btn-cancel').classList.add('d-none');
+    byId('btn-next').classList.add('d-none');
+    byId('btn-next').disabled = false;
     byId('btn-run').disabled = false;
+    byId('btn-run-step').disabled = false;
     document.querySelectorAll('.field').forEach((f) => {
       f.classList.remove('unsaved');
       const b = f.querySelector('.unsaved-badge');
@@ -587,6 +763,17 @@ steps:
       state.eventSource.close();
       state.eventSource = null;
     }
+  }
+
+  async function refreshScenarioVersion() {
+    const name = state.currentName;
+    if (!name) return;
+    try {
+      const detail = await api('GET', '/api/scenarios/' + encodeURIComponent(name));
+      if (name === state.currentName && state.current && detail) {
+        state.current.version = detail.version;
+      }
+    } catch (_) { }
   }
 
   async function saveVars() {
@@ -624,25 +811,35 @@ steps:
     }
   }
 
-  async function startRun() {
+  async function startRun(stepByStep = false) {
     if (!state.currentName) return;
     closeEventSource();
     clearRunUI();
     const run = newRunState();
+    run.stepByStep = stepByStep;
     run.initial = collectVars();
-    run.topNames = new Set((state.current ? state.current.vars || [] : []).map((v) => v.name));
+    run.topNames = new Set((state.current ? state.current.vars || [] : [])
+      .filter((v) => v.name && !v.separator)
+      .map((v) => v.name));
     const runToken = state.viewToken;
     state.run = run;
     byId('btn-run').disabled = true;
+    byId('btn-run-step').disabled = true;
     byId('run-status').textContent = 'Запуск...';
     byId('run-status').className = 'run-status small text-secondary';
 
+    const payload = { scenario: state.currentName, vars: collectVars() };
+    const startStep = byId('run-start-step').value;
+    if (startStep) payload.start_step = startStep;
+    if (stepByStep) payload.step_by_step = true;
+
     let runId;
     try {
-      const resp = await api('POST', '/api/runs', { scenario: state.currentName, vars: collectVars() });
+      const resp = await api('POST', '/api/runs', payload);
       runId = resp.run_id;
     } catch (err) {
       byId('btn-run').disabled = false;
+      byId('btn-run-step').disabled = false;
       byId('run-status').textContent = 'Ошибка запуска';
       byId('run-status').className = 'run-status small text-danger';
       toast(err.message);
@@ -654,6 +851,7 @@ steps:
         await api('POST', '/api/runs/' + encodeURIComponent(runId) + '/cancel', undefined);
       } catch (_) { }
       byId('btn-run').disabled = false;
+      byId('btn-run-step').disabled = false;
       byId('run-status').textContent = '';
       return;
     }
@@ -679,12 +877,31 @@ steps:
           ? '$run'
           : (ev.step || (run.order.length ? run.order[run.order.length - 1] : '$run'));
         renderTimeline(byId('timeline'), run, changedStep);
+        if (type === 'step_paused') {
+          run.paused = true;
+          byId('btn-next').classList.remove('d-none');
+          byId('btn-next').disabled = false;
+          byId('run-status').textContent = 'Пауза после шага ' + ev.step;
+          byId('run-status').className = 'run-status small text-warning';
+        }
+        if (type === 'step_started') {
+          run.paused = false;
+          byId('btn-next').classList.add('d-none');
+          if (run.active) {
+            byId('run-status').textContent = 'Выполняется...';
+            byId('run-status').className = 'run-status small text-secondary';
+          }
+        }
+        if (type === 'persisted') refreshScenarioVersion();
         if (type === 'run_done') {
+          refreshScenarioVersion();
           run.finished = true;
           run.active = false;
           closeEventSource();
           byId('btn-run').disabled = false;
+          byId('btn-run-step').disabled = false;
           byId('btn-cancel').classList.add('d-none');
+          byId('btn-next').classList.add('d-none');
           if (ev.status === 'success') {
             byId('run-status').textContent = 'Готово: success';
             byId('run-status').className = 'run-status small text-success';
@@ -715,13 +932,33 @@ steps:
         run.active = false;
         closeEventSource();
         byId('btn-run').disabled = false;
+        byId('btn-run-step').disabled = false;
         byId('btn-cancel').classList.add('d-none');
+        byId('btn-next').classList.add('d-none');
         if (byId('run-status').textContent === 'Выполняется...') {
           byId('run-status').textContent = 'Соединение потеряно';
           byId('run-status').className = 'run-status small text-danger';
         }
       }
     };
+  }
+
+  async function nextStep() {
+    const run = state.run;
+    if (!run || !run.runId || !run.active || !run.paused) return;
+    const button = byId('btn-next');
+    button.disabled = true;
+    try {
+      await api('POST', '/api/runs/' + encodeURIComponent(run.runId) + '/next', undefined);
+      if (state.run !== run) return;
+      run.paused = false;
+      button.classList.add('d-none');
+      byId('run-status').textContent = 'Выполняется...';
+      byId('run-status').className = 'run-status small text-secondary';
+    } catch (err) {
+      toast(err.message);
+      if (state.run === run) button.disabled = false;
+    }
   }
 
   async function cancelRun() {
@@ -875,13 +1112,47 @@ steps:
     const container = byId('editor-steps');
     container.innerHTML = '';
     if (!state.editor) return;
-    for (const step of state.editor.steps) {
+    for (let idx = 0; idx < state.editor.steps.length; idx += 1) {
+      const step = state.editor.steps[idx];
       const card = document.createElement('div');
-      card.className = 'card mb-3';
+      card.className = 'card mb-3 editor-step-card';
       card.dataset.step = step.name;
+      card.addEventListener('dragover', (ev) => {
+        if (state.editorDragIndex === null || state.editorDragIndex === idx) return;
+        ev.preventDefault();
+        ev.dataTransfer.dropEffect = 'move';
+        clearEditorDragClasses();
+        card.classList.add('drag-over');
+      });
+      card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+      card.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        const from = state.editorDragIndex;
+        state.editorDragIndex = null;
+        clearEditorDragClasses();
+        if (from === null || from === idx) return;
+        reorderEditorSteps(from, idx);
+      });
 
       const header = document.createElement('div');
       header.className = 'card-header bg-body d-flex align-items-center gap-2';
+      const handle = document.createElement('button');
+      handle.type = 'button';
+      handle.className = 'btn btn-link btn-sm p-0 vars-drag-handle editor-step-handle';
+      handle.title = 'Перетащить шаг';
+      handle.textContent = '⋮⋮';
+      handle.draggable = true;
+      handle.addEventListener('dragstart', (ev) => {
+        state.editorDragIndex = idx;
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', String(idx));
+        card.classList.add('dragging');
+      });
+      handle.addEventListener('dragend', () => {
+        state.editorDragIndex = null;
+        clearEditorDragClasses();
+      });
+      header.appendChild(handle);
       const nameInput = document.createElement('input');
       nameInput.className = 'form-control form-control-sm font-monospace editor-step-name';
       nameInput.type = 'text';
@@ -1003,6 +1274,21 @@ steps:
     }
   }
 
+  function clearEditorDragClasses() {
+    document.querySelectorAll('#editor-steps .editor-step-card').forEach((card) => {
+      card.classList.remove('dragging');
+      card.classList.remove('drag-over');
+    });
+  }
+
+  function reorderEditorSteps(from, to) {
+    if (!state.editor) return;
+    const steps = state.editor.steps;
+    const moved = steps.splice(from, 1)[0];
+    steps.splice(to, 0, moved);
+    renderEditorSteps();
+  }
+
   async function saveEditor() {
     if (!state.currentName || !state.editor) return;
     const scenarioName = state.currentName;
@@ -1047,6 +1333,7 @@ steps:
         }));
         state.current.errors = [];
         renderScenarioHeader();
+        renderStartStepOptions();
       }
     } catch (err) {
       if (scenarioName === state.currentName && token === state.viewToken) toast(err.message);
@@ -1357,12 +1644,15 @@ steps:
     byId('tab-logs').addEventListener('click', () => switchTab('logs'));
     byId('tab-editor').addEventListener('click', () => switchTab('editor'));
     byId('btn-add-var').addEventListener('click', () => showAddVarPanel(byId('add-var-panel').classList.contains('d-none')));
+    byId('btn-add-separator').addEventListener('click', addSeparator);
     byId('btn-add-var-cancel').addEventListener('click', () => showAddVarPanel(false));
     byId('add-var-form').addEventListener('submit', submitAddVar);
     byId('btn-add-step').addEventListener('click', addEditorStep);
     byId('btn-save-editor').addEventListener('click', saveEditor);
     byId('btn-reload-editor').addEventListener('click', reloadEditor);
-    byId('btn-run').addEventListener('click', startRun);
+    byId('btn-run').addEventListener('click', () => startRun(false));
+    byId('btn-run-step').addEventListener('click', () => startRun(true));
+    byId('btn-next').addEventListener('click', nextStep);
     byId('btn-save-vars').addEventListener('click', saveVars);
     byId('vars-form').addEventListener('submit', (event) => event.preventDefault());
     byId('btn-cancel').addEventListener('click', cancelRun);
