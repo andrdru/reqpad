@@ -646,6 +646,30 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestValidateExtraDoesNotOverrideRegistry(t *testing.T) {
+	t.Parallel()
+
+	reg := testRegistry(t)
+	extra := map[string]functions.Arity{
+		"RAND_UUID": {Min: 1, Max: 2},
+		"CUSTOM":    {Min: 1, Max: 1},
+	}
+
+	prog, err := script.Parse("X = RAND_UUID()\nY = CUSTOM(\"a\")")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	errs := script.ValidateAllWithExtra(prog, map[string]struct{}{"X": {}, "Y": {}}, reg, extra)
+	if len(errs) != 0 {
+		t.Fatalf("ValidateAllWithExtra: %v", errs)
+	}
+
+	if err := script.ValidateExprWithExtra(&script.Call{Name: "RAND_UUID"}, reg, extra); err != nil {
+		t.Fatalf("ValidateExprWithExtra: %v", err)
+	}
+}
+
 func TestValidateAllCollectsErrors(t *testing.T) {
 	t.Parallel()
 

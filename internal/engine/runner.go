@@ -112,7 +112,7 @@ func (r *Runner) RunWithOptions(
 
 	sc = cloneScenario(sc)
 
-	ep, err := r.resolver.Resolve(ctx, sc)
+	ep, err := r.resolver.Resolve(ctx, sc, r.reg)
 	if err != nil {
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
 	}
@@ -121,7 +121,7 @@ func (r *Runner) RunWithOptions(
 		return Result{}, fmt.Errorf("engine.Run: %w: %w", ErrInvalidScenario, errors.Join(errs...))
 	}
 
-	scriptText, err := compiler.Compile(sc, compiler.Options{})
+	scriptText, err := compiler.Compile(sc, compiler.Options{EntrypointFuncs: entrypointFuncs(ep)})
 	if err != nil {
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
 	}
@@ -131,11 +131,7 @@ func (r *Runner) RunWithOptions(
 		return Result{}, fmt.Errorf("engine.Run: %w", err)
 	}
 
-	reqBin := ep.Path
-	if reqBin == "" {
-		reqBin = r.opts.ReqBin
-	}
-
+	reqBin := r.opts.ReqBin
 	if reqBin == "" {
 		exe, exeErr := os.Executable()
 		if exeErr != nil {
@@ -171,7 +167,7 @@ func (r *Runner) RunWithOptions(
 		runOpts.OnLogCreated(logPath)
 	}
 
-	res, err := r.exec(ctx, sc, scriptText, reqBin, vars, runTmpDir, logFile, onEvent)
+	res, err := r.exec(ctx, sc, scriptText, reqBin, ep.Path, vars, runTmpDir, logFile, onEvent)
 
 	if removeErr := os.RemoveAll(runTmpDir); removeErr != nil {
 		if err == nil {
@@ -261,6 +257,7 @@ func (r *Runner) exec(
 	sc *scenario.Scenario,
 	scriptText string,
 	reqBin string,
+	entrypoint string,
 	vars map[string]string,
 	runTmpDir string,
 	logFile *os.File,
@@ -296,6 +293,7 @@ func (r *Runner) exec(
 	}
 
 	overrides["REQ_BIN"] = reqBin
+	overrides["REQ_ENTRYPOINT"] = entrypoint
 	overrides["TMPDIR"] = runTmpDir
 
 	cmd.Env = mergeEnv(os.Environ(), overrides)

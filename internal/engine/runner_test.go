@@ -820,6 +820,116 @@ steps:
 	}
 }
 
+func TestRunEntrypointRejectsBuiltinOverride(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	scenarioDir := filepath.Join(dir, "scenarios")
+
+	if err := os.MkdirAll(scenarioDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	entry := `#!/usr/bin/env bash
+if [[ "$1" == "__fn-list" ]]; then
+  echo '{"MY_UPPER":{"min":1,"max":1},"RAND_UUID":{"min":1,"max":1}}'
+  exit 0
+fi
+exit 1
+`
+	entryPath := filepath.Join(scenarioDir, "custom.sh")
+	if err := os.WriteFile(entryPath, []byte(entry), 0o600); err != nil {
+		t.Fatalf("write entry: %v", err)
+	}
+
+	if err := os.Chmod(entryPath, 0o700); err != nil {
+		t.Fatalf("chmod entry: %v", err)
+	}
+
+	text := `entrypoint: ./custom.sh
+
+steps:
+  s:
+    script: |
+      break
+`
+	path := writeScenario(t, scenarioDir, "entry", text)
+
+	runner, _ := newTestRunner(t)
+
+	if _, err := runner.Run(context.Background(), loadScenario(t, path), nil, nil); !errors.Is(err, compiler.ErrEntrypoint) {
+		t.Fatalf("err = %v, want ErrEntrypoint", err)
+	}
+}
+
+func TestRunEntrypointMergesWithBuiltins(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	scenarioDir := filepath.Join(dir, "scenarios")
+
+	if err := os.MkdirAll(scenarioDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	entry := `#!/usr/bin/env bash
+if [[ "$1" == "__fn-list" ]]; then
+  echo '{"MY_UPPER":{"min":1,"max":1}}'
+  exit 0
+fi
+if [[ "$1" == "__fn" ]]; then
+  shift
+  name="$1"
+  shift
+  if [[ "$name" == "MY_UPPER" ]]; then
+    printf '%s' "$1" | tr 'a-z' 'A-Z'
+    exit 0
+  fi
+  echo "unknown function: $name" >&2
+  exit 1
+fi
+exit 1
+`
+	entryPath := filepath.Join(scenarioDir, "custom.sh")
+	if err := os.WriteFile(entryPath, []byte(entry), 0o600); err != nil {
+		t.Fatalf("write entry: %v", err)
+	}
+
+	if err := os.Chmod(entryPath, 0o700); err != nil {
+		t.Fatalf("chmod entry: %v", err)
+	}
+
+	text := `entrypoint: ./custom.sh
+
+vars:
+  TOP: RAND_UUID()
+  RESULT: ""
+steps:
+  s:
+    script: |
+      assert "top builtin uuid": TOP matches "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      assert "custom": MY_UPPER("abc") == "ABC"
+      RESULT = "ok"
+`
+	path := writeScenario(t, scenarioDir, "entry", text)
+
+	runner, _ := newTestRunner(t)
+
+	res, err := runner.Run(context.Background(), loadScenario(t, path), nil, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if res.Status != engine.StatusSuccess {
+		t.Fatalf("status = %q, error = %q", res.Status, res.Error)
+	}
+
+	stored := loadScenario(t, path)
+	if v, _ := stored.Var("RESULT"); v.Literal != "ok" {
+		t.Fatalf("RESULT = %q, want ok", v.Literal)
+	}
+}
+
 func TestRunEntrypointErrors(t *testing.T) {
 	t.Parallel()
 

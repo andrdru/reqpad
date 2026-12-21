@@ -904,7 +904,7 @@ func findTopLevelKey(lines []string, key string) int {
 func (a *API) validateScenario(ctx context.Context, sc *scenario.Scenario) ([]string, compiler.Entrypoint) {
 	errs := make([]string, 0)
 
-	ep, err := a.resolver.Resolve(ctx, sc)
+	ep, err := a.resolver.Resolve(ctx, sc, a.deps.Registry)
 	if err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -1066,19 +1066,10 @@ func (a *API) evalGenerator(ctx context.Context, v *scenario.Var, ep compiler.En
 		return "", fmt.Errorf("api.evalGenerator: %w: var %q has no call expression", ErrInvalidRequest, v.Name)
 	}
 
-	if ep.Path != "" {
-		callCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
-		defer cancel()
+	callCtx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	defer cancel()
 
-		out, err := engine.InvokeEntrypoint(callCtx, ep.Path, call.Name, call.Args, "")
-		if err != nil {
-			return "", fmt.Errorf("api.evalGenerator: %w", err)
-		}
-
-		return out, nil
-	}
-
-	out, err := a.deps.Registry.Invoke(ctx, call.Name, call.Args, "")
+	out, err := engine.InvokeFunction(callCtx, a.deps.Registry, ep.Path, call.Name, call.Args, "")
 	if err != nil {
 		return "", fmt.Errorf("api.evalGenerator: %w", err)
 	}

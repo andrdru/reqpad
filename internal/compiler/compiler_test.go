@@ -179,7 +179,7 @@ func TestResolveEntrypoint(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		t.Parallel()
 
-		ep, err := compiler.NewEntrypointResolver().Resolve(context.Background(), &scenario.Scenario{})
+		ep, err := compiler.NewEntrypointResolver().Resolve(context.Background(), &scenario.Scenario{}, nil)
 		if err != nil || ep.Path != "" {
 			t.Fatalf("ep = %+v, err = %v", ep, err)
 		}
@@ -210,7 +210,7 @@ exit 1
 		sc := &scenario.Scenario{Path: filepath.Join(dir, "s.yaml"), Entrypoint: "./entry.sh"}
 		resolver := compiler.NewEntrypointResolver()
 
-		ep, err := resolver.Resolve(context.Background(), sc)
+		ep, err := resolver.Resolve(context.Background(), sc, nil)
 		if err != nil {
 			t.Fatalf("ResolveEntrypoint: %v", err)
 		}
@@ -223,7 +223,7 @@ exit 1
 			t.Fatalf("arities = %+v", ep.Arities)
 		}
 
-		if _, err = resolver.Resolve(context.Background(), sc); err != nil {
+		if _, err = resolver.Resolve(context.Background(), sc, nil); err != nil {
 			t.Fatalf("cached ResolveEntrypoint: %v", err)
 		}
 
@@ -242,7 +242,7 @@ exit 1
 
 		sc := &scenario.Scenario{Path: filepath.Join(t.TempDir(), "s.yaml"), Entrypoint: "./nope.sh"}
 		resolver := compiler.NewEntrypointResolver()
-		if _, err := resolver.Resolve(context.Background(), sc); !errors.Is(err, compiler.ErrEntrypoint) {
+		if _, err := resolver.Resolve(context.Background(), sc, nil); !errors.Is(err, compiler.ErrEntrypoint) {
 			t.Fatalf("err = %v, want ErrEntrypoint", err)
 		}
 	})
@@ -258,7 +258,7 @@ exit 1
 
 		sc := &scenario.Scenario{Path: filepath.Join(dir, "s.yaml"), Entrypoint: "./entry.sh"}
 		resolver := compiler.NewEntrypointResolver()
-		if _, err := resolver.Resolve(context.Background(), sc); !errors.Is(err, compiler.ErrEntrypoint) {
+		if _, err := resolver.Resolve(context.Background(), sc, nil); !errors.Is(err, compiler.ErrEntrypoint) {
 			t.Fatalf("err = %v, want ErrEntrypoint", err)
 		}
 	})
@@ -278,7 +278,56 @@ exit 1
 
 		sc := &scenario.Scenario{Path: filepath.Join(dir, "s.yaml"), Entrypoint: "./entry.sh"}
 		resolver := compiler.NewEntrypointResolver()
-		if _, err := resolver.Resolve(context.Background(), sc); !errors.Is(err, compiler.ErrEntrypoint) {
+		if _, err := resolver.Resolve(context.Background(), sc, nil); !errors.Is(err, compiler.ErrEntrypoint) {
+			t.Fatalf("err = %v, want ErrEntrypoint", err)
+		}
+	})
+
+	t.Run("bad fn name", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "entry.sh")
+		body := "#!/bin/sh\nprintf '%s' '{\"BAD\\\\u0000NAME\":{\"min\":0,\"max\":0}}'\n"
+
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		sc := &scenario.Scenario{Path: filepath.Join(dir, "s.yaml"), Entrypoint: "./entry.sh"}
+		resolver := compiler.NewEntrypointResolver()
+		if _, err := resolver.Resolve(context.Background(), sc, nil); !errors.Is(err, compiler.ErrEntrypoint) {
+			t.Fatalf("err = %v, want ErrEntrypoint", err)
+		}
+	})
+
+	t.Run("conflict with registry", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "entry.sh")
+		body := "#!/bin/sh\necho '{\"RAND_UUID\":{\"min\":0,\"max\":0},\"MY_FN\":{\"min\":1,\"max\":1}}'\n"
+
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		reg := functions.NewRegistry()
+		if err := reg.RegisterMap(functions.Builtins()); err != nil {
+			t.Fatalf("register builtins: %v", err)
+		}
+
+		sc := &scenario.Scenario{Path: filepath.Join(dir, "s.yaml"), Entrypoint: "./entry.sh"}
+		resolver := compiler.NewEntrypointResolver()
+		if _, err := resolver.Resolve(context.Background(), sc, reg); !errors.Is(err, compiler.ErrEntrypoint) {
 			t.Fatalf("err = %v, want ErrEntrypoint", err)
 		}
 	})

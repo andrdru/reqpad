@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/andrdru/reqpad/functions"
 	"github.com/andrdru/reqpad/internal/scenario"
+	"github.com/andrdru/reqpad/internal/script"
 )
 
 const (
@@ -53,7 +55,11 @@ func NewEntrypointResolver() *EntrypointResolver {
 
 // Resolve resolves the scenario entrypoint relative to the scenario directory,
 // verifies it is executable and queries its function arities via __fn-list.
-func (r *EntrypointResolver) Resolve(ctx context.Context, sc *scenario.Scenario) (Entrypoint, error) {
+func (r *EntrypointResolver) Resolve(
+	ctx context.Context,
+	sc *scenario.Scenario,
+	reg *functions.Registry,
+) (Entrypoint, error) {
 	if sc == nil {
 		return Entrypoint{}, fmt.Errorf("compiler.Resolve: %w", ErrEntrypoint)
 	}
@@ -87,6 +93,10 @@ func (r *EntrypointResolver) Resolve(ctx context.Context, sc *scenario.Scenario)
 	r.mu.Unlock()
 
 	if ok && cached.modTime.Equal(info.ModTime()) {
+		if err := checkEntrypointConflicts(absPath, cached.arities, reg); err != nil {
+			return Entrypoint{}, err
+		}
+
 		return Entrypoint{Path: absPath, Arities: cached.arities}, nil
 	}
 
@@ -95,11 +105,36 @@ func (r *EntrypointResolver) Resolve(ctx context.Context, sc *scenario.Scenario)
 		return Entrypoint{}, fmt.Errorf("compiler.Resolve: %w: %w", ErrEntrypoint, err)
 	}
 
+	if err := checkEntrypointConflicts(absPath, arities, reg); err != nil {
+		return Entrypoint{}, err
+	}
+
 	r.mu.Lock()
 	r.cache[absPath] = entrypointCacheEntry{modTime: info.ModTime(), arities: arities}
 	r.mu.Unlock()
 
 	return Entrypoint{Path: absPath, Arities: arities}, nil
+}
+
+func checkEntrypointConflicts(path string, arities map[string]functions.Arity, reg *functions.Registry) error {
+	if reg == nil {
+		return nil
+	}
+
+	names := make([]string, 0, len(arities))
+	for name := range arities {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	for _, name := range names {
+		if reg.Has(name) {
+			return fmt.Errorf("compiler.Resolve: %w: %s declares already registered function %q", ErrEntrypoint, path, name)
+		}
+	}
+
+	return nil
 }
 
 func queryFnList(ctx context.Context, path string) (map[string]functions.Arity, error) {
@@ -140,7 +175,11 @@ func queryFnList(ctx context.Context, path string) (map[string]functions.Arity, 
 	}
 
 	for name, ar := range arities {
-		if name == "" || ar.Min < 0 || ar.Max < -1 || (ar.Max >= 0 && ar.Min > ar.Max) {
+		if !script.IsValidIdent(name) {
+			return nil, fmt.Errorf("compiler.queryFnList: %w: %s: invalid function name %q", ErrCompile, path, name)
+		}
+
+		if ar.Min < 0 || ar.Max < -1 || (ar.Max >= 0 && ar.Min > ar.Max) {
 			return nil, fmt.Errorf("compiler.queryFnList: %w: %s: invalid arity for %q", ErrCompile, path, name)
 		}
 	}

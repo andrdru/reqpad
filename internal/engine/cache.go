@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andrdru/reqpad/functions"
+	"github.com/andrdru/reqpad/internal/compiler"
 	"github.com/andrdru/reqpad/internal/scenario"
 	"github.com/andrdru/reqpad/internal/script"
 )
@@ -59,25 +60,52 @@ func defaultVarValue(
 		return "", fmt.Errorf("engine.defaultVarValue: %w: var %q has no generator call", ErrInvalidScenario, v.Name)
 	}
 
-	if entrypointPath != "" {
-		out, err := InvokeEntrypoint(ctx, entrypointPath, call.Name, call.Args, "")
-		if err != nil {
-			return "", fmt.Errorf("engine.defaultVarValue: var %q: %w", v.Name, err)
-		}
-
-		return out, nil
-	}
-
-	if reg == nil {
+	if reg == nil && entrypointPath == "" {
 		return "", fmt.Errorf("engine.defaultVarValue: %w: nil registry for var %q", ErrInvalidScenario, v.Name)
 	}
 
-	out, err := reg.Invoke(ctx, call.Name, call.Args, "")
+	out, err := InvokeFunction(ctx, reg, entrypointPath, call.Name, call.Args, "")
 	if err != nil {
 		return "", fmt.Errorf("engine.defaultVarValue: var %q: %w", v.Name, err)
 	}
 
 	return out, nil
+}
+
+// InvokeFunction calls a function from the registry or, if the registry does not have it, from the entrypoint.
+func InvokeFunction(
+	ctx context.Context,
+	reg *functions.Registry,
+	entrypointPath string,
+	name string,
+	args []string,
+	stdin string,
+) (string, error) {
+	if reg != nil && reg.Has(name) {
+		return reg.Invoke(ctx, name, args, stdin)
+	}
+
+	if entrypointPath != "" {
+		return InvokeEntrypoint(ctx, entrypointPath, name, args, stdin)
+	}
+
+	if reg == nil {
+		return "", fmt.Errorf("engine.InvokeFunction: %w", ErrInvalidScenario)
+	}
+
+	return reg.Invoke(ctx, name, args, stdin)
+}
+
+func entrypointFuncs(ep compiler.Entrypoint) []string {
+	names := make([]string, 0, len(ep.Arities))
+
+	for name := range ep.Arities {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	return names
 }
 
 // InvokeEntrypoint calls an entrypoint binary using the __fn protocol.

@@ -149,7 +149,7 @@ steps:
 - подстановки `${NAME}` и `${FUNC(args)}` в командах (значения экранируются по контексту кавычек команды);
 - присваивания `NAME = выражение` (литералы, переменные, функции, `STATUS`, `OUT`, `EXIT`, `HEADER("имя")`);
 - условия `if <cond> { ... } else { ... }`, `assert "имя": <cond>`, `break`, `fail "сообщение"`; операторы `==`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `matches`, `exists VAR`, `!`, `&&`, `||`; сравнение числовое, если обе стороны целые, иначе строковое. Имя — короткая подпись проверки в таймлайне: успех — `✓ имя`, провал — `✗ имя` и `assertion "имя" failed`; сообщение у `assert` не предусмотрено;
-- `entrypoint: <путь>` (относительно каталога сценария или абсолютный, должен быть исполняемым): внешний провайдер функций, вызываемый по протоколу `entrypoint __fn <NAME> [args...]` (stdin — `OUT`, stdout — значение, ненулевой код — ошибка из stderr) и `entrypoint __fn-list` → JSON `{"NAME":{"min":N,"max":M}}`.
+- `entrypoint: <путь>` (относительно каталога сценария или абсолютный, должен быть исполняемым): внешний провайдер функций, вызываемый по протоколу `entrypoint __fn <NAME> [args...]` (stdin — `OUT`, stdout — значение, ненулевой код — ошибка из stderr) и `entrypoint __fn-list` → JSON `{"NAME":{"min":N,"max":M}}`. Новые функции entrypoint объединяются с функциями реестра reqpad; если entrypoint объявляет уже зарегистрированную функцию (встроенную вроде `RAND_UUID` или Go-функцию), сценарий завершается ошибкой `invalid entrypoint`.
 
 Генераторы (`VAR: FUNC(...)` в `vars`/`steps.<name>.vars`) и инлайн-вызовы `${FUNC(...)}` вычисляются через `__fn` и кешируются по месту объявления на время прогона. После успешного шага (`done`/`stopped`) изменённые верхнеуровневые переменные сохраняются в файл точечной правкой; если строку правили руками — событие `vars_save_skipped`.
 
@@ -171,7 +171,7 @@ return a.Run()
 
 Поддерживаются аргументы `string`, `int`, `int64`, `float64`, `bool`, `[]string`, опциональные `context.Context` и `functions.Stdin`; возврат `значение` или `(значение, error)`.
 
-2. **Внешний entrypoint** — `entrypoint: ../custom/run-custom.sh` в `examples/scenarios/example.yaml` (пример в `examples/custom` с `HMAC_SHA256`): отдельный модуль с `replace github.com/andrdru/reqpad => ../..` и обёртка `exec go run . "$@"`. Для скорости: `go build -o bin/custom .` внутри `examples/custom` и `entrypoint: ../custom/bin/custom`.
+2. **Внешний entrypoint** — `entrypoint: ../custom/run-custom.sh` в `examples/scenarios/example.yaml` (пример в `examples/custom` с `HMAC_SHA256`): отдельный модуль с `replace github.com/andrdru/reqpad => ../..` и обёртка `exec go run . "$@"`. `__fn-list` entrypoint должен перечислять только новые функции: обёртки примеров фильтруют встроенные через `jq` (расширенный бинарник отдаёт их в общем списке реестра). Для скорости: `go build -o bin/custom .` внутри `examples/custom` и `entrypoint: ../custom/bin/custom` с фильтрацией `__fn-list`.
 
 ### Служебные подкоманды
 

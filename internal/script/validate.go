@@ -117,14 +117,9 @@ func ValidateAllWithExtra(
 		return []error{&ValidationError{Line: 0, Msg: "nil program"}}
 	}
 
-	arities := registryArities(reg)
-	for name, ar := range extra {
-		arities[name] = ar
-	}
-
 	v := &validator{
 		vars:      vars,
-		arities:   arities,
+		arities:   mergeArities(reg, extra),
 		allowRefs: true,
 	}
 
@@ -146,13 +141,8 @@ func ValidateExprWithExtra(expr Expr, reg *functions.Registry, extra map[string]
 		return &ValidationError{Line: 0, Msg: "nil expression"}
 	}
 
-	arities := registryArities(reg)
-	for name, ar := range extra {
-		arities[name] = ar
-	}
-
 	v := &validator{
-		arities: arities,
+		arities: mergeArities(reg, extra),
 	}
 
 	v.expr(expr, false)
@@ -169,6 +159,19 @@ type validator struct {
 	arities   map[string]functions.Arity
 	errs      []error
 	allowRefs bool
+}
+
+func mergeArities(reg *functions.Registry, extra map[string]functions.Arity) map[string]functions.Arity {
+	arities := registryArities(reg)
+	for name, ar := range extra {
+		if _, exists := arities[name]; exists {
+			continue
+		}
+
+		arities[name] = ar
+	}
+
+	return arities
 }
 
 func registryArities(reg *functions.Registry) map[string]functions.Arity {

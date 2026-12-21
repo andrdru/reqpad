@@ -22,7 +22,9 @@ var ErrInvalidScenario = errors.New("invalid scenario")
 var ErrCompile = errors.New("compile error")
 
 // Options customizes compilation.
-type Options struct{}
+type Options struct {
+	EntrypointFuncs []string // names of scenario entrypoint functions
+}
 
 type gen struct {
 	prelude   strings.Builder
@@ -34,22 +36,28 @@ type gen struct {
 	step  string
 	subst map[string]string
 
-	programs map[int]*script.Program
-	callSeq  int
-	condSeq  int
-	cmdSeq   int
+	programs        map[int]*script.Program
+	entrypointFuncs []string
+	callSeq         int
+	condSeq         int
+	cmdSeq          int
 }
 
 // Compile compiles a scenario into a bash script that emits JSONL events to fd 3.
-func Compile(sc *scenario.Scenario, _ Options) (string, error) {
+func Compile(sc *scenario.Scenario, opts Options) (string, error) {
 	if sc == nil {
 		return "", fmt.Errorf("compiler.Compile: %w", ErrInvalidScenario)
 	}
 
+	if len(opts.EntrypointFuncs) > 0 && sc.Entrypoint == "" {
+		return "", fmt.Errorf("compiler.Compile: %w: entrypoint functions without entrypoint", ErrCompile)
+	}
+
 	g := &gen{
-		sc:       sc,
-		top:      make(map[string]struct{}, len(sc.Vars)),
-		programs: make(map[int]*script.Program, len(sc.Steps)),
+		sc:              sc,
+		top:             make(map[string]struct{}, len(sc.Vars)),
+		programs:        make(map[int]*script.Program, len(sc.Steps)),
+		entrypointFuncs: opts.EntrypointFuncs,
 	}
 
 	for i := range sc.Vars {
@@ -73,6 +81,7 @@ func Compile(sc *scenario.Scenario, _ Options) (string, error) {
 	}
 
 	g.prelude.WriteString(scriptPrelude)
+	g.writeEntrypointDispatch()
 	g.writeTopVars()
 
 	for i := range sc.Steps {
@@ -89,6 +98,21 @@ func Compile(sc *scenario.Scenario, _ Options) (string, error) {
 	g.writeMain(&out)
 
 	return out.String(), nil
+}
+
+func (g *gen) writeEntrypointDispatch() {
+	g.prelude.WriteString("req_is_entrypoint() {\n")
+
+	if len(g.entrypointFuncs) > 0 {
+		patterns := make([]string, 0, len(g.entrypointFuncs))
+		for _, name := range g.entrypointFuncs {
+			patterns = append(patterns, shQuote(name))
+		}
+
+		fmt.Fprintf(&g.prelude, "  case \"$1\" in\n    %s) return 0 ;;\n  esac\n", strings.Join(patterns, "|"))
+	}
+
+	g.prelude.WriteString("  return 1\n}\n\n")
 }
 
 func (g *gen) writeTopVars() {
@@ -607,6 +631,18 @@ req_step_fail() {
   req_emit_step_done "failed" "$1"
 }
 
+req_run_fn() {
+  local name="$1"
+  shift
+
+  if req_is_entrypoint "$name"; then
+    "$REQ_ENTRYPOINT" __fn "$name" "$@"
+    return $?
+  fi
+
+  "$REQ_BIN" __fn "$name" "$@"
+}
+
 req_fn() {
   local key="$1"
   shift
@@ -617,7 +653,7 @@ req_fn() {
   fi
 
   local val
-  if ! val=$("$REQ_BIN" __fn "$@" < "$REQ_STDIN_FILE"); then
+  if ! val=$(req_run_fn "$@" < "$REQ_STDIN_FILE"); then
     return 1
   fi
 
@@ -628,7 +664,7 @@ req_fn() {
 
 req_call() {
   local val
-  if ! val=$("$REQ_BIN" __fn "$@" < "$REQ_STDIN_FILE"); then
+  if ! val=$(req_run_fn "$@" < "$REQ_STDIN_FILE"); then
     return 1
   fi
 
