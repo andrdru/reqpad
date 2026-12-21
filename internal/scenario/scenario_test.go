@@ -170,15 +170,80 @@ func TestLoadCanonical(t *testing.T) {
 	}
 }
 
+func TestParseEnumVars(t *testing.T) {
+	t.Parallel()
+
+	text := `vars:
+  ENV: [dev, stage, "prod env"]   # окружение
+  PORT: [80, 443]
+  FLAG: [true, false]
+  BLOCK:
+    - one
+    - two
+steps:
+  s:
+    script: |
+      break
+`
+	sc, err := scenario.Parse(text, "")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	if len(sc.Vars) != 4 {
+		t.Fatalf("vars = %d, want 4", len(sc.Vars))
+	}
+
+	tests := []struct {
+		name    string
+		options []string
+		literal string
+		comment string
+	}{
+		{name: "ENV", options: []string{"dev", "stage", "prod env"}, literal: "dev", comment: "окружение"},
+		{name: "PORT", options: []string{"80", "443"}, literal: "80"},
+		{name: "FLAG", options: []string{"true", "false"}, literal: "true"},
+		{name: "BLOCK", options: []string{"one", "two"}, literal: "one"},
+	}
+
+	for i, tt := range tests {
+		v := sc.Vars[i]
+		if v.Name != tt.name || v.Kind != scenario.VarEnum || v.FormType() != "select" || v.Literal != tt.literal {
+			t.Fatalf("var %d = %+v, want %+v", i, v, tt)
+		}
+
+		if strings.Join(v.Options, "|") != strings.Join(tt.options, "|") {
+			t.Fatalf("%s options = %v, want %v", tt.name, v.Options, tt.options)
+		}
+
+		if v.Comment != tt.comment {
+			t.Fatalf("%s comment = %q, want %q", tt.name, v.Comment, tt.comment)
+		}
+	}
+
+	bad := []string{
+		"vars:\n  ENV: []\nsteps:\n  s:\n    script: |\n      break\n",
+		"vars:\n  ENV: [a, a]\nsteps:\n  s:\n    script: |\n      break\n",
+		"vars:\n  ENV: [a, [b]]\nsteps:\n  s:\n    script: |\n      break\n",
+		"vars:\n  ENV: [a, null]\nsteps:\n  s:\n    script: |\n      break\n",
+	}
+
+	for _, text := range bad {
+		if _, err := scenario.Parse(text, ""); !errors.Is(err, scenario.ErrLoad) {
+			t.Fatalf("err = %v, want ErrLoad for %q", err, text)
+		}
+	}
+}
+
 func TestParseVarSeparators(t *testing.T) {
 	t.Parallel()
 
 	text := `vars:
   A: 1
-  # ---
+  # --- окружение
   B: two
   # --
-  # ---
+  # --- определено сценарием
   C: 3
 
 steps:
@@ -200,6 +265,10 @@ steps:
 		if sc.VarSeparators[i] != lineIdx {
 			t.Fatalf("separators = %v, want %v", sc.VarSeparators, want)
 		}
+	}
+
+	if sc.VarSeparatorLabels[2] != "окружение" || sc.VarSeparatorLabels[5] != "определено сценарием" {
+		t.Fatalf("labels = %v", sc.VarSeparatorLabels)
 	}
 }
 

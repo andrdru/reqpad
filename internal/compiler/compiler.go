@@ -145,7 +145,7 @@ func (g *gen) writeTopVars() {
 		v := &g.sc.Vars[i]
 		def := ""
 
-		if v.Kind == scenario.VarLiteral {
+		if v.Kind == scenario.VarLiteral || v.Kind == scenario.VarEnum {
 			def = v.Literal
 		}
 
@@ -228,7 +228,7 @@ func (g *gen) writeStepVars(vars []scenario.Var) {
 			fmt.Fprintf(&g.steps, "    req_step_fail %s\n", shQuote("generator "+call.Name+" failed"))
 			g.steps.WriteString("    return 1\n  fi\n")
 			fmt.Fprintf(&g.steps, "  %s=\"$REQ_FN_RESULT\"\n", v.Name)
-		case v.Kind == scenario.VarLiteral:
+		case v.Kind == scenario.VarLiteral || v.Kind == scenario.VarEnum:
 			fmt.Fprintf(&g.steps, "  %s=%s\n", v.Name, shQuote(v.Literal))
 		default:
 			fmt.Fprintf(&g.steps, "  %s=\"\"\n", v.Name)

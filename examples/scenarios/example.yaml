@@ -2,12 +2,14 @@ entrypoint: ../custom/run-custom.sh
 
 vars:
   API_URL: http://127.0.0.1:18080   # адрес тестового API (запустите examples/mockapi)
-  # ---
-  # ---
   COMPANY_ID: 12345                 # компания для запросов
   X_CLIENT: reqpad                  # значение заголовка X-Client
+  # --- определено сценарием
   USER_ID: 0                        # заполнится первым шагом
   ORDER_ID: 0                       # заполнится вторым шагом
+  # --- выбор в форме
+  MODE: [dev, stage, prod]          # enum: выберите значение в форме
+  # --- генераторы
   REQUEST_ID: RAND_UUID()           # генератор: значение показано в форме
 
 steps:
@@ -19,6 +21,7 @@ steps:
       curl -X POST ${API_URL}/users \
         -H "Content-Type: application/json" \
         -H "X-Client: ${X_CLIENT}" \
+        -H "X-Mode: ${MODE}" \
         -H "Idempotency-Key: ${IDEMPOTENCY}" \
         -H "X-Request-Id: ${REQUEST_ID}" \
         -H "X-Signature: ${HMAC_SHA256("demo-key", "create-user")}" \

@@ -5,6 +5,7 @@ body { min-height: 100vh; }
 .field.unsaved { border-color: var(--bs-warning-border-subtle, #ffc107) !important; background: var(--bs-warning-bg-subtle) !important; }
 .var-label { flex: 0 0 16rem; max-width: 100%; min-width: 0; }
 .vars-separator hr { opacity: .5; }
+.vars-separator-label { white-space: nowrap; }
 .vars-drag-handle { cursor: grab; user-select: none; text-decoration: none; color: var(--bs-secondary-color); }
 .vars-drag-handle:active { cursor: grabbing; }
 .vars-item.dragging { opacity: .45; }

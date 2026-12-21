@@ -51,7 +51,7 @@ func defaultVarValue(
 	entrypointPath string,
 	v *scenario.Var,
 ) (string, error) {
-	if v.Kind == scenario.VarLiteral {
+	if v.Kind == scenario.VarLiteral || v.Kind == scenario.VarEnum {
 		return v.Literal, nil
 	}
 

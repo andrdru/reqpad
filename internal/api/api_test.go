@@ -1527,7 +1527,7 @@ func TestScenarioVarsSeparators(t *testing.T) {
 
 	text := `vars:
   A: 1
-  # ---
+  # --- блок ввода
   B: two
 steps:
   s:
@@ -1541,6 +1541,7 @@ steps:
 		Vars    []struct {
 			Name      string `json:"name"`
 			Separator bool   `json:"separator"`
+			Label     string `json:"label"`
 			Line      int    `json:"line"`
 		} `json:"vars"`
 	}
@@ -1550,7 +1551,7 @@ steps:
 	}
 
 	if len(detail.Vars) != 3 || detail.Vars[0].Name != "A" || !detail.Vars[1].Separator ||
-		detail.Vars[1].Line != 3 || detail.Vars[2].Name != "B" {
+		detail.Vars[1].Line != 3 || detail.Vars[1].Label != "блок ввода" || detail.Vars[2].Name != "B" {
 		t.Fatalf("vars = %+v", detail.Vars)
 	}
 
@@ -1616,7 +1617,7 @@ steps:
 		t.Fatalf("read: %v", err)
 	}
 
-	if !strings.Contains(string(data), "  # ---\n") {
+	if !strings.Contains(string(data), "  # --- блок ввода\n") {
 		t.Fatalf("separator must remain while vars exist:\n%s", data)
 	}
 }
@@ -1753,6 +1754,105 @@ func TestRunStepByStep(t *testing.T) {
 
 	if status := ts.doJSON(http.MethodPost, "/api/runs/unknown-id/next", nil, nil); status != http.StatusNotFound {
 		t.Fatalf("next unknown status = %d, want 404", status)
+	}
+}
+
+func TestScenarioEnumVar(t *testing.T) {
+	t.Parallel()
+
+	ts := newTestServer(t)
+	ts.writeScenario("enumvar", `vars:
+  MODE: [dev, stage, "prod env"]   # окружение
+steps:
+  s:
+    vars:
+      STEP_ENV: [a, b]
+    script: |
+      assert "mode": MODE == "prod env"
+      assert "step env": STEP_ENV == "a"
+`)
+
+	var detail struct {
+		Version string `json:"version"`
+		Vars    []struct {
+			Name     string   `json:"name"`
+			Value    string   `json:"value"`
+			FormType string   `json:"form_type"`
+			Options  []string `json:"options"`
+		} `json:"vars"`
+		Steps []struct {
+			Name string `json:"name"`
+			Vars []struct {
+				Name    string   `json:"name"`
+				Options []string `json:"options"`
+			} `json:"vars"`
+		} `json:"steps"`
+	}
+
+	if status := ts.doJSON(http.MethodGet, "/api/scenarios/enumvar", nil, &detail); status != http.StatusOK {
+		t.Fatalf("detail status = %d", status)
+	}
+
+	if len(detail.Vars) != 1 || detail.Vars[0].FormType != "select" || detail.Vars[0].Value != "dev" ||
+		strings.Join(detail.Vars[0].Options, "|") != "dev|stage|prod env" {
+		t.Fatalf("enum var = %+v", detail.Vars)
+	}
+
+	if len(detail.Steps) != 1 || len(detail.Steps[0].Vars) != 1 ||
+		strings.Join(detail.Steps[0].Vars[0].Options, "|") != "a|b" {
+		t.Fatalf("step enum var = %+v", detail.Steps)
+	}
+
+	var created struct {
+		RunID string `json:"run_id"`
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/runs", map[string]any{
+		"scenario": "enumvar", "vars": map[string]string{"MODE": "prod env"},
+	}, &created); status != http.StatusOK {
+		t.Fatalf("run status = %d", status)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	resp, events := ts.openSSE(ctx, "/api/runs/"+created.RunID+"/events")
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close sse body: %v", cerr)
+		}
+	}()
+
+	for ev := range events {
+		if ev.Event == "run_done" {
+			if ev.Data["status"] != "success" {
+				t.Fatalf("run_done = %+v", ev.Data)
+			}
+
+			break
+		}
+	}
+
+	if status := ts.doJSON(http.MethodPost, "/api/scenarios/enumvar/edit", map[string]any{
+		"steps": []map[string]any{{
+			"name":   "s",
+			"script": "assert \"mode\": MODE == \"dev\"\nassert \"step env\": STEP_ENV == \"a\"",
+			"vars": []map[string]any{{
+				"name": "STEP_ENV", "value": "a", "options": []string{"a", "b", "c"},
+			}},
+		}},
+		"version": detail.Version,
+	}, nil); status != http.StatusOK {
+		t.Fatalf("edit status = %d", status)
+	}
+
+	saved, err := os.ReadFile(filepath.Join(ts.scenariosDir, "enumvar.yaml"))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+
+	if !strings.Contains(string(saved), "STEP_ENV: [\"a\", \"b\", \"c\"]") {
+		t.Fatalf("step enum not preserved:\n%s", saved)
 	}
 }
 

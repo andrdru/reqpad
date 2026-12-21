@@ -132,7 +132,7 @@ func ValidateWithExtra(sc *Scenario, reg *functions.Registry, extra map[string]f
 
 func validateVarDecl(v *Var, reg *functions.Registry, extra map[string]functions.Arity) error {
 	switch v.Kind {
-	case VarLiteral:
+	case VarLiteral, VarEnum:
 		return nil
 	case VarGenerator:
 		if v.Expr == nil {

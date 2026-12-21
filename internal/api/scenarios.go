@@ -41,15 +41,17 @@ type scenarioListResponse struct {
 }
 
 type varDTO struct {
-	Name       string  `json:"name"`
-	Value      string  `json:"value"`
-	Expression string  `json:"expression"`
-	Type       string  `json:"type"`
-	FormType   string  `json:"form_type"`
-	Comment    *string `json:"comment"`
-	Generator  bool    `json:"generator"`
-	Separator  bool    `json:"separator"`
-	Line       int     `json:"line"`
+	Name       string   `json:"name"`
+	Value      string   `json:"value"`
+	Expression string   `json:"expression"`
+	Type       string   `json:"type"`
+	FormType   string   `json:"form_type"`
+	Comment    *string  `json:"comment"`
+	Options    []string `json:"options"`
+	Label      string   `json:"label"`
+	Generator  bool     `json:"generator"`
+	Separator  bool     `json:"separator"`
+	Line       int      `json:"line"`
 }
 
 type stepDTO struct {
@@ -98,11 +100,12 @@ type saveVarsResponse struct {
 }
 
 type varEditRequest struct {
-	Name      string `json:"name"`
-	Value     string `json:"value"`
-	Comment   string `json:"comment"`
-	Generator bool   `json:"generator"`
-	Type      string `json:"type"`
+	Name      string   `json:"name"`
+	Value     string   `json:"value"`
+	Comment   string   `json:"comment"`
+	Options   []string `json:"options"`
+	Generator bool     `json:"generator"`
+	Type      string   `json:"type"`
 }
 
 type stepEditRequest struct {
@@ -900,7 +903,7 @@ func writeStepVars(sb *strings.Builder, all []varEditRequest) error {
 			return fmt.Errorf("%w: invalid variable name %q", ErrInvalidRequest, v.Name)
 		}
 
-		token, err := editorValueToken(v.Value, v.Generator, v.Type)
+		token, err := stepVarToken(v)
 		if err != nil {
 			return err
 		}
@@ -915,6 +918,26 @@ func writeStepVars(sb *strings.Builder, all []varEditRequest) error {
 	}
 
 	return nil
+}
+
+func stepVarToken(v varEditRequest) (string, error) {
+	if len(v.Options) == 0 {
+		return editorValueToken(v.Value, v.Generator, v.Type)
+	}
+
+	parts := make([]string, 0, len(v.Options))
+
+	for _, option := range v.Options {
+		for _, r := range option {
+			if r < firstPrintableASCII {
+				return "", fmt.Errorf("%w: enum value contains control characters", ErrInvalidRequest)
+			}
+		}
+
+		parts = append(parts, scenario.FormatTypedValue(option, scenario.TypeString))
+	}
+
+	return "[" + strings.Join(parts, ", ") + "]", nil
 }
 
 func writeStepScript(sb *strings.Builder, scriptText string) error {
@@ -1161,7 +1184,11 @@ func (a *API) formVarsDTO(
 	out := a.varsDTO(ctx, sc.Vars, ep, errs)
 
 	for _, lineIdx := range sc.VarSeparators {
-		out = append(out, varDTO{Separator: true, Line: lineIdx + 1})
+		out = append(out, varDTO{
+			Separator: true,
+			Line:      lineIdx + 1,
+			Label:     sc.VarSeparatorLabels[lineIdx],
+		})
 	}
 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Line < out[j].Line })
@@ -1202,6 +1229,7 @@ func (a *API) varsDTO(
 			Type:       string(v.Type),
 			FormType:   v.FormType(),
 			Comment:    comment,
+			Options:    v.Options,
 			Generator:  v.IsGenerator(),
 			Line:       v.Line,
 		})

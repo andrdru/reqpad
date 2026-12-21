@@ -284,9 +284,18 @@ steps:
         sep.className = 'vars-separator d-flex align-items-center gap-2';
         sep.dataset.separatorLine = v.line;
         sep.appendChild(createDragHandle(idx, col));
-        const hr = document.createElement('hr');
-        hr.className = 'flex-grow-1 my-1';
-        sep.appendChild(hr);
+        const left = document.createElement('hr');
+        left.className = 'flex-grow-1 my-1';
+        sep.appendChild(left);
+        if (v.label) {
+          const label = document.createElement('span');
+          label.className = 'vars-separator-label small text-secondary';
+          label.textContent = v.label;
+          sep.appendChild(label);
+          const right = document.createElement('hr');
+          right.className = 'flex-grow-1 my-1';
+          sep.appendChild(right);
+        }
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'btn btn-outline-danger btn-sm py-0 px-2';
@@ -320,7 +329,17 @@ steps:
       control.className = 'd-flex align-items-center gap-2 flex-grow-1';
 
       let input;
-      if (v.form_type === 'checkbox') {
+      if (v.form_type === 'select') {
+        input = document.createElement('select');
+        input.className = 'form-select form-select-sm font-monospace flex-grow-1';
+        for (const option of v.options || []) {
+          const opt = document.createElement('option');
+          opt.value = option;
+          opt.textContent = option;
+          if (option === v.value) opt.selected = true;
+          input.appendChild(opt);
+        }
+      } else if (v.form_type === 'checkbox') {
         input = document.createElement('input');
         input.type = 'checkbox';
         input.className = 'form-check-input mt-0';
@@ -431,7 +450,7 @@ steps:
   function setFieldValue(name, value) {
     const field = document.querySelector('.field[data-var="' + cssEscape(name) + '"]');
     if (!field) return;
-    const input = field.querySelector('input');
+    const input = field.querySelector('input, select');
     if (!input) return;
     if (input.type === 'checkbox') {
       input.checked = value === 'true' || value === '1';
@@ -548,7 +567,7 @@ steps:
 
   function collectVars() {
     const vars = {};
-    document.querySelectorAll('#vars-form input[data-var]').forEach((input) => {
+    document.querySelectorAll('#vars-form input[data-var], #vars-form select[data-var]').forEach((input) => {
       if (input.type === 'checkbox') {
         vars[input.dataset.var] = input.checked ? 'true' : 'false';
       } else {
@@ -1000,6 +1019,7 @@ steps:
           name: v.name,
           value: v.expression !== undefined ? v.expression : v.value,
           comment: v.comment || '',
+          options: v.options || null,
           generator: !!v.generator,
           type: v.type || '',
         })),
@@ -1300,13 +1320,17 @@ steps:
       script: step.script,
       vars: step.vars
         .filter((v) => v.name.trim() || v.value.trim() || v.comment.trim())
-        .map((v) => ({
-          name: v.name,
-          value: v.value,
-          comment: v.comment,
-          generator: !!v.generator,
-          type: v.type || '',
-        })),
+        .map((v) => {
+          const item = {
+            name: v.name,
+            value: v.value,
+            comment: v.comment,
+            generator: !!v.generator,
+            type: v.type || '',
+          };
+          if (v.options && v.options.length) item.options = v.options;
+          return item;
+        }),
     }));
     try {
       const resp = await api('POST', '/api/scenarios/' + encodeURIComponent(scenarioName) + '/edit', {
@@ -1327,6 +1351,7 @@ steps:
             value: v.value,
             expression: v.value,
             comment: v.comment,
+            options: v.options || null,
             generator: v.generator,
             type: v.type,
           })),

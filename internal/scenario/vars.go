@@ -13,7 +13,7 @@ import (
 var (
 	varNumberRe    = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
 	callPrefixRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*\(`)
-	varSeparatorRe = regexp.MustCompile(`^#\s*-{3,}\s*$`)
+	varSeparatorRe = regexp.MustCompile(`^#\s*-{3,}\s*(.*)$`)
 )
 
 func parseVarsMapping(node *yaml.Node, lines []string) ([]Var, error) {
@@ -56,8 +56,12 @@ func parseVarNode(key, val *yaml.Node, lines []string) (Var, error) {
 		return Var{}, &LoadError{Line: key.Line, Msg: fmt.Sprintf("invalid variable name %q", name)}
 	}
 
+	if val.Kind == yaml.SequenceNode {
+		return parseEnumVar(name, key, val, lines)
+	}
+
 	if val.Kind != yaml.ScalarNode {
-		return Var{}, &LoadError{Line: val.Line, Msg: fmt.Sprintf("variable %q must be a scalar", name)}
+		return Var{}, &LoadError{Line: val.Line, Msg: fmt.Sprintf("variable %q must be a scalar or a list", name)}
 	}
 
 	if val.Anchor != "" {
@@ -105,6 +109,83 @@ func parseVarNode(key, val *yaml.Node, lines []string) (Var, error) {
 	}
 
 	return v, nil
+}
+
+func parseEnumVar(name string, key, val *yaml.Node, lines []string) (Var, error) {
+	if val.Anchor != "" {
+		return Var{}, &LoadError{Line: val.Line, Msg: "anchors are not supported"}
+	}
+
+	if len(val.Content) == 0 {
+		return Var{}, &LoadError{Line: val.Line, Msg: fmt.Sprintf("enum for %q must have at least one value", name)}
+	}
+
+	options := make([]string, 0, len(val.Content))
+	seen := make(map[string]struct{}, len(val.Content))
+
+	for _, item := range val.Content {
+		value, err := enumItemValue(name, item)
+		if err != nil {
+			return Var{}, err
+		}
+
+		if _, dup := seen[value]; dup {
+			return Var{}, &LoadError{Line: item.Line, Msg: fmt.Sprintf("duplicate enum value %q for %q", value, name)}
+		}
+
+		seen[value] = struct{}{}
+		options = append(options, value)
+	}
+
+	lineIdx := val.Line - 1
+	if lineIdx < 0 || lineIdx >= len(lines) {
+		return Var{}, &LoadError{Line: val.Line, Msg: "internal line reference out of range"}
+	}
+
+	comment := val.LineComment
+	if comment == "" {
+		comment = key.LineComment
+	}
+
+	v := Var{
+		Name:      name,
+		Kind:      VarEnum,
+		Type:      TypeString,
+		Literal:   options[0],
+		Options:   options,
+		Comment:   extractComment(comment, ""),
+		Line:      val.Line,
+		LineIndex: lineIdx,
+	}
+
+	return v, nil
+}
+
+func enumItemValue(name string, item *yaml.Node) (string, error) {
+	if item.Kind != yaml.ScalarNode {
+		return "", &LoadError{Line: item.Line, Msg: fmt.Sprintf("enum for %q must contain scalars", name)}
+	}
+
+	if item.Anchor != "" {
+		return "", &LoadError{Line: item.Line, Msg: "anchors are not supported"}
+	}
+
+	if item.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		return "", &LoadError{Line: item.Line, Msg: fmt.Sprintf("enum for %q must use single-line values", name)}
+	}
+
+	if item.Tag == "!!null" {
+		return "", &LoadError{Line: item.Line, Msg: fmt.Sprintf("empty enum value for %q", name)}
+	}
+
+	switch item.Tag {
+	case "!!str", "!!int", "!!float":
+		return item.Value, nil
+	case "!!bool":
+		return strings.ToLower(item.Value), nil
+	default:
+		return "", &LoadError{Line: item.Line, Msg: fmt.Sprintf("unsupported enum value type %q for %q", item.Tag, name)}
+	}
 }
 
 func scanValueToken(body string, start, line int) (token string, endPos int, err error) {

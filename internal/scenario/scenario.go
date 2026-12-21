@@ -70,6 +70,8 @@ const (
 	VarLiteral VarKind = 1
 	// VarGenerator is a function call re-evaluated per run.
 	VarGenerator VarKind = 2
+	// VarEnum is a variable whose YAML value is a list of allowed options.
+	VarEnum VarKind = 3
 )
 
 // Var is a flat scenario variable declaration.
@@ -78,6 +80,7 @@ type Var struct {
 	Kind      VarKind
 	Type      ValueType
 	Literal   string
+	Options   []string
 	Expr      script.Expr
 	Comment   string
 	Line      int
@@ -94,6 +97,10 @@ func (v Var) IsGenerator() bool {
 
 // FormType returns the UI form field type of the variable.
 func (v Var) FormType() string {
+	if v.Kind == VarEnum {
+		return "select"
+	}
+
 	switch v.Type {
 	case TypeNumber:
 		return "number"
@@ -116,12 +123,13 @@ type Step struct {
 
 // Scenario is a parsed scenario file.
 type Scenario struct {
-	Path           string
-	Entrypoint     string
-	EntrypointLine int
-	Vars           []Var
-	VarSeparators  []int
-	Steps          []Step
+	Path               string
+	Entrypoint         string
+	EntrypointLine     int
+	Vars               []Var
+	VarSeparators      []int
+	VarSeparatorLabels map[int]string
+	Steps              []Step
 }
 
 // Var returns a top-level variable by name.
@@ -227,7 +235,9 @@ func Parse(text, path string) (*Scenario, error) {
 			}
 
 			sc.Vars = vars
-			sc.VarSeparators = parseVarSeparators(lines, key.Line, nextTopLevelLine(root, i, len(lines)))
+			sc.VarSeparators, sc.VarSeparatorLabels = parseVarSeparators(
+				lines, key.Line, nextTopLevelLine(root, i, len(lines)),
+			)
 		case keySteps:
 			steps, err := parseStepsMapping(val, lines)
 			if err != nil {
@@ -256,7 +266,7 @@ func nextTopLevelLine(root *yaml.Node, contentIdx, totalLines int) int {
 	return lineIdx
 }
 
-func parseVarSeparators(lines []string, startIdx, endIdx int) []int {
+func parseVarSeparators(lines []string, startIdx, endIdx int) (indices []int, labels map[int]string) {
 	if startIdx < 0 {
 		startIdx = 0
 	}
@@ -265,15 +275,25 @@ func parseVarSeparators(lines []string, startIdx, endIdx int) []int {
 		endIdx = len(lines)
 	}
 
-	var out []int
-
 	for i := startIdx; i < endIdx; i++ {
-		if varSeparatorRe.MatchString(strings.TrimSpace(lines[i])) {
-			out = append(out, i)
+		match := varSeparatorRe.FindStringSubmatch(strings.TrimSpace(lines[i]))
+		if match == nil {
+			continue
+		}
+
+		indices = append(indices, i)
+
+		label := strings.TrimSpace(match[1])
+		if label != "" {
+			if labels == nil {
+				labels = make(map[int]string)
+			}
+
+			labels[i] = label
 		}
 	}
 
-	return out
+	return indices, labels
 }
 
 func parseEntrypoint(node *yaml.Node) (string, error) {
