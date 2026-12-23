@@ -1,20 +1,21 @@
 package functions
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/itchyny/gojq"
 )
 
 // ErrInvalidLength signals a negative or otherwise invalid length argument.
@@ -29,7 +30,7 @@ var ErrInvalidFormat = errors.New("invalid format")
 // ErrEnvNotSet signals a missing environment variable.
 var ErrEnvNotSet = errors.New("environment variable not set")
 
-// ErrJQFailed signals a failed jq invocation or a non-JSON input.
+// ErrJQFailed signals a failed jq query or a non-JSON input.
 var ErrJQFailed = errors.New("jq failed")
 
 const (
@@ -204,18 +205,66 @@ func envFunc(opts BuiltinOptions) func(string) (string, error) {
 }
 
 func jqFunc(ctx context.Context, out Stdin, filter string) (string, error) {
-	var stdout, stderr bytes.Buffer
-
-	cmd := exec.CommandContext(ctx, "jq", "-r", "--", filter)
-	cmd.Stdin = strings.NewReader(string(out))
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("functions.JQ: %w: %w: %s", ErrJQFailed, err, strings.TrimSpace(stderr.String()))
+	query, err := gojq.Parse(filter)
+	if err != nil {
+		return "", fmt.Errorf("functions.JQ: %w: %w", ErrJQFailed, err)
 	}
 
-	return strings.TrimSuffix(stdout.String(), "\n"), nil
+	if strings.TrimSpace(string(out)) == "" {
+		return "", nil
+	}
+
+	input, err := parseJQInput(string(out))
+	if err != nil {
+		return "", fmt.Errorf("functions.JQ: %w", err)
+	}
+
+	iter := query.RunWithContext(ctx, input)
+
+	results := make([]string, 0)
+
+	for {
+		value, ok := iter.Next()
+		if !ok {
+			break
+		}
+
+		if iterErr, isErr := value.(error); isErr {
+			return "", fmt.Errorf("functions.JQ: %w: %w", ErrJQFailed, iterErr)
+		}
+
+		if text, isString := value.(string); isString {
+			results = append(results, text)
+
+			continue
+		}
+
+		data, marshalErr := gojq.Marshal(value)
+		if marshalErr != nil {
+			return "", fmt.Errorf("functions.JQ: %w: %w", ErrJQFailed, marshalErr)
+		}
+
+		results = append(results, string(data))
+	}
+
+	return strings.Join(results, "\n"), nil
+}
+
+func parseJQInput(raw string) (any, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !json.Valid([]byte(trimmed)) {
+		return nil, fmt.Errorf("%w: invalid JSON input", ErrJQFailed)
+	}
+
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	decoder.UseNumber()
+
+	var input any
+	if err := decoder.Decode(&input); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrJQFailed, err)
+	}
+
+	return input, nil
 }
 
 func uuidV4(r io.Reader) (string, error) {

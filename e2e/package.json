@@ -1,0 +1,10 @@
+{
+  "name": "reqpad-e2e",
+  "private": true,
+  "scripts": {
+    "test": "PLAYWRIGHT_HTML_OPEN=never playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

@@ -368,6 +368,9 @@ func TestBuiltinJQ(t *testing.T) {
 	}{
 		{name: "field", args: []string{".id"}, stdin: `{"id": "abc"}`, want: "abc"},
 		{name: "nested number", args: []string{".a.b"}, stdin: `{"a":{"b":42}}`, want: "42"},
+		{name: "multiple values", args: []string{".items[]"}, stdin: `{"items":[1,"two"]}`, want: "1\ntwo"},
+		{name: "null output", args: []string{".missing"}, stdin: `{}`, want: "null"},
+		{name: "empty input", args: []string{"."}, stdin: "", want: ""},
 		{name: "not json", args: []string{".id"}, stdin: "plain text", wantErr: functions.ErrJQFailed},
 		{name: "bad filter", args: []string{".["}, stdin: `{"id": 1}`, wantErr: functions.ErrJQFailed},
 		{name: "flag-like filter", args: []string{"--version"}, stdin: `{}`, wantErr: functions.ErrJQFailed},

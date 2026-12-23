@@ -1,4 +1,4 @@
-.PHONY: build lint test format run
+.PHONY: build lint test test-e2e format run
 
 build:
 	go build -o bin/reqpad ./cmd/reqpad
@@ -8,6 +8,9 @@ lint:
 
 test:
 	go test -race ./...
+
+test-e2e:
+	cd e2e && npm test
 
 format:
 	gofmt -w . && goimports -w .

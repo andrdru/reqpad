@@ -174,9 +174,9 @@ func (a *App) FnListJSON() ([]byte, error) {
 	return data, nil
 }
 
-// CheckDeps verifies that bash, curl and jq are available in PATH.
+// CheckDeps verifies that bash is available in PATH.
 func (a *App) CheckDeps() error {
-	tools := []string{"bash", "curl", "jq"}
+	tools := []string{"bash"}
 
 	missing := make([]string, 0, len(tools))
 	for _, tool := range tools {

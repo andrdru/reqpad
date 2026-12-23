@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -27,15 +28,37 @@ func main() {
 }
 
 func run(opts app.Options) error {
-	a := app.New(opts)
-	if err := a.Funcs(functions.Map{
+	custom := functions.Map{
 		"SLUGIFY": slugify,
 		"UPPER":   strings.ToUpper,
-	}); err != nil {
+	}
+
+	if len(opts.Args) > 0 && opts.Args[0] == "__fn-list" && os.Getenv("REQPAD_ENTRYPOINT_ONLY") == "1" {
+		return printCustomFnList(custom)
+	}
+
+	a := app.New(opts)
+	if err := a.Funcs(custom); err != nil {
 		return err
 	}
 
 	return a.Run()
+}
+
+func printCustomFnList(custom functions.Map) error {
+	reg := functions.NewRegistry()
+	if err := reg.RegisterMap(custom); err != nil {
+		return err
+	}
+
+	data, err := json.Marshal(reg.List())
+	if err != nil {
+		return err
+	}
+
+	fmt.Println(string(data))
+
+	return nil
 }
 
 func slugify(value string) string {

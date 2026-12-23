@@ -305,8 +305,8 @@ func TestCheckDeps(t *testing.T) {
 		wantErr error
 	}{
 		{name: "all present"},
-		{name: "missing jq", missing: "jq", wantErr: app.ErrMissingTool},
-		{name: "missing curl", missing: "curl", wantErr: app.ErrMissingTool},
+		{name: "curl and jq optional", missing: "curl", wantErr: nil},
+		{name: "missing bash", missing: "bash", wantErr: app.ErrMissingTool},
 	}
 
 	for _, tt := range tests {
@@ -315,7 +315,7 @@ func TestCheckDeps(t *testing.T) {
 
 			opts := testOptions()
 			opts.LookPath = func(name string) (string, error) {
-				if name == tt.missing {
+				if name == tt.missing || (tt.name == "curl and jq optional" && (name == "curl" || name == "jq")) {
 					return "", exec.ErrNotFound
 				}
 

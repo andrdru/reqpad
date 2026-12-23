@@ -570,10 +570,11 @@ REQ_EXIT=0
 REQ_ERR=""
 REQ_HEADERS=""
 REQ_BODY=""
-REQ_TMPDIR=$(mktemp -d)
+REQ_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/reqpad.XXXXXX")
 REQ_STDIN_FILE="$REQ_TMPDIR/stdin"
 trap 'rm -rf "$REQ_TMPDIR"' EXIT
-declare -A REQ_CACHE=()
+REQ_CACHE_KEYS=()
+REQ_CACHE_VALS=()
 printf '' > "$REQ_STDIN_FILE"
 
 req_sync_stdin() {
@@ -592,20 +593,12 @@ req_dec() {
 
 req_json_esc() {
   local out
-
-  if ! out=$(printf '%s' "$1" | jq -Rs . 2>/dev/null); then
-    out=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
-    out="${out//\\/\\\\}"
-    out="${out//\"/\\\"}"
-    out="${out//$'\n'/\\n}"
-    out="${out//$'\r'/\\r}"
-    out="${out//$'\t'/\\t}"
-    printf '"%s"' "$out"
-    return 0
-  fi
-
-  out="${out#\"}"
-  out="${out%\"}"
+  out=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
+  out="${out//\\/\\\\}"
+  out="${out//\"/\\\"}"
+  out="${out//$'\n'/\\n}"
+  out="${out//$'\r'/\\r}"
+  out="${out//$'\t'/\\t}"
   printf '%s' "$out"
 }
 
@@ -687,12 +680,31 @@ req_run_fn() {
   "$REQ_BIN" __fn "$name" "$@"
 }
 
+req_cache_get() {
+  local key="$1"
+  local i
+
+  for ((i = 0; i < ${#REQ_CACHE_KEYS[@]}; i++)); do
+    if [[ "${REQ_CACHE_KEYS[$i]}" == "$key" ]]; then
+      REQ_FN_RESULT="${REQ_CACHE_VALS[$i]}"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+req_cache_put() {
+  local idx="${#REQ_CACHE_KEYS[@]}"
+  REQ_CACHE_KEYS[$idx]="$1"
+  REQ_CACHE_VALS[$idx]="$2"
+}
+
 req_fn() {
   local key="$1"
   shift
 
-  if [[ -n "${REQ_CACHE[$key]+x}" ]]; then
-    REQ_FN_RESULT="${REQ_CACHE[$key]}"
+  if req_cache_get "$key"; then
     return 0
   fi
 
@@ -701,7 +713,7 @@ req_fn() {
     return 1
   fi
 
-  REQ_CACHE[$key]="$val"
+  req_cache_put "$key" "$val"
   REQ_FN_RESULT="$val"
   return 0
 }
@@ -716,8 +728,13 @@ req_call() {
   return 0
 }
 
+req_lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
 req_header() {
-  local name="${1,,}"
+  local name
+  name=$(req_lower "$1")
   local line key val
 
   if [[ ! -f "$REQ_HEADERS" ]]; then
@@ -727,8 +744,9 @@ req_header() {
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
     key="${line%%:*}"
+    key=$(req_lower "$key")
 
-    if [[ "${key,,}" == "$name" ]]; then
+    if [[ "$key" == "$name" ]]; then
       val="${line#*:}"
       val="${val#"${val%%[![:space:]]*}"}"
       printf '%s' "$val"

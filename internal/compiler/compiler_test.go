@@ -70,6 +70,32 @@ func parseScenario(t *testing.T, text string) *scenario.Scenario {
 	return sc
 }
 
+func TestCompileBash32Compatible(t *testing.T) {
+	t.Parallel()
+
+	sc := parseScenario(t, canonicalScenario)
+	if errs := scenario.Validate(sc, testRegistry(t)); len(errs) > 0 {
+		t.Fatalf("Validate: %v", errs)
+	}
+
+	script, err := compiler.Compile(sc, compiler.Options{})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+
+	for _, banned := range []string{"declare -A", "mapfile", "readarray", ",,"} {
+		if strings.Contains(script, banned) {
+			t.Fatalf("script uses Bash 4+ construct %q", banned)
+		}
+	}
+
+	if !strings.Contains(script, `mktemp -d "${TMPDIR:-/tmp}/reqpad.XXXXXX"`) {
+		t.Fatalf("script must use portable mktemp template")
+	}
+
+	assertBashSyntax(t, script)
+}
+
 func TestCompileCanonical(t *testing.T) {
 	t.Parallel()
 
