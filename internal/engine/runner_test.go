@@ -126,7 +126,7 @@ func loadScenario(t *testing.T, path string) *scenario.Scenario {
 	return sc
 }
 
-func readLogEvents(t *testing.T, path string) []map[string]any {
+func readLogEvents(t *testing.T, path string) []engine.Event {
 	t.Helper()
 
 	data, err := os.ReadFile(path)
@@ -134,20 +134,9 @@ func readLogEvents(t *testing.T, path string) []map[string]any {
 		t.Fatalf("read log: %v", err)
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	events := make([]map[string]any, 0, len(lines))
-
-	for _, line := range lines {
-		if line == "" {
-			continue
-		}
-
-		var ev map[string]any
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			t.Fatalf("log line %q: %v", line, err)
-		}
-
-		events = append(events, ev)
+	events, err := engine.ParseLog(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatalf("parse log: %v\n%s", err, data)
 	}
 
 	return events
@@ -170,6 +159,228 @@ func containsType(events []engine.Event, want string) bool {
 	}
 
 	return false
+}
+
+func TestRunCommandStderrLogging(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		script      string
+		wantOut     string
+		wantStderr  string
+		wantExit    string
+		wantFailed  bool
+		wantStepErr string
+	}{
+		{
+			name:       "stderr success",
+			script:     "printf 'out'; printf 'warn' >&2",
+			wantOut:    "out",
+			wantStderr: "warn",
+			wantExit:   "0",
+		},
+		{
+			name:        "stderr failure",
+			script:      "printf 'partial'; printf 'boom' >&2; exit 7",
+			wantOut:     "partial",
+			wantStderr:  "boom",
+			wantExit:    "7",
+			wantFailed:  true,
+			wantStepErr: "command failed (exit 7)",
+		},
+		{
+			name:       "stderr redacted",
+			script:     "printf 'Authorization: Bearer secret-token' >&2",
+			wantOut:    "",
+			wantStderr: "Authorization: ***",
+			wantExit:   "0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			path := writeScenario(t, filepath.Join(dir, "scenarios"), "stderr", fmt.Sprintf(
+				"steps:\n  s:\n    script: |\n      %s\n", tt.script,
+			))
+
+			runner, _ := newTestRunner(t)
+
+			var events []engine.Event
+
+			res, err := runner.Run(context.Background(), loadScenario(t, path), nil, func(ev engine.Event) {
+				events = append(events, ev)
+			})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+
+			if tt.wantFailed && res.Status != engine.StatusFailed {
+				t.Fatalf("status = %q, want failed", res.Status)
+			}
+
+			if !tt.wantFailed && res.Status != engine.StatusSuccess {
+				t.Fatalf("status = %q, error = %q", res.Status, res.Error)
+			}
+
+			resp := findResponseEvent(t, events, "command")
+			if fmt.Sprint(resp["exit"]) != tt.wantExit || eventText(resp["out"]) != tt.wantOut ||
+				eventText(resp["stderr"]) != tt.wantStderr {
+				t.Fatalf("response = %+v", resp)
+			}
+
+			if tt.wantFailed && !strings.Contains(res.Error, tt.wantStepErr) {
+				t.Fatalf("run error = %q, want %q", res.Error, tt.wantStepErr)
+			}
+		})
+	}
+}
+
+func TestRunCurlResponseLogging(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Test", "yes")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"userId":1,"ok":true}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	path := writeScenario(t, filepath.Join(dir, "scenarios"), "curlresp", fmt.Sprintf(
+		"vars:\n  API_URL: %s\nsteps:\n  s:\n    script: |\n"+
+			"      curl -X POST ${API_URL}/ok -H 'X-Test: req' -d '{\"a\": 1}'\n",
+		srv.URL,
+	))
+
+	runner, _ := newTestRunner(t)
+
+	var events []engine.Event
+
+	res, err := runner.Run(context.Background(), loadScenario(t, path), nil, func(ev engine.Event) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if res.Status != engine.StatusSuccess {
+		t.Fatalf("status = %q, error = %q", res.Status, res.Error)
+	}
+
+	reqEv := findEvent(t, events, "request")
+	if reqEv["method"] != "POST" || reqEv["url"] != srv.URL+"/ok" {
+		t.Fatalf("request = %+v", reqEv)
+	}
+
+	if !strings.Contains(eventText(reqEv["headers"]), "X-Test: req") ||
+		eventText(reqEv["body"]) != `{"a":1}` {
+		t.Fatalf("request headers/body = %+v", reqEv)
+	}
+
+	resp := findResponseEvent(t, events, "curl")
+	if fmt.Sprint(resp["status"]) != "201" || fmt.Sprint(resp["exit"]) != "0" ||
+		eventText(resp["body"]) != `{"userId":1,"ok":true}` {
+		t.Fatalf("response = %+v", resp)
+	}
+
+	headers := eventText(resp["headers"])
+	if !strings.Contains(headers, "X-Test: yes") || eventText(resp["stderr"]) != "" {
+		t.Fatalf("headers = %q stderr = %v", headers, resp["stderr"])
+	}
+
+	logText, readErr := os.ReadFile(res.LogPath)
+	if readErr != nil {
+		t.Fatalf("read log: %v", readErr)
+	}
+
+	if !strings.Contains(string(logText), "command: |") || !strings.Contains(string(logText), `"userId": 1`) {
+		t.Fatalf("log must contain YAML text request/response:\n%s", logText)
+	}
+
+	if strings.Contains(string(logText), `\"`) {
+		t.Fatalf("log must not contain escaped quotes:\n%s", logText)
+	}
+
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := closed.URL
+	closed.Close()
+
+	dir2 := t.TempDir()
+	path2 := writeScenario(t, filepath.Join(dir2, "scenarios"), "curlfail", fmt.Sprintf(
+		"steps:\n  s:\n    script: |\n      curl %s\n", deadURL,
+	))
+
+	runner2, _ := newTestRunner(t)
+
+	var events2 []engine.Event
+
+	res2, err := runner2.Run(context.Background(), loadScenario(t, path2), nil, func(ev engine.Event) {
+		events2 = append(events2, ev)
+	})
+	if err != nil {
+		t.Fatalf("Run failed curl: %v", err)
+	}
+
+	if res2.Status != engine.StatusFailed {
+		t.Fatalf("status = %q, want failed", res2.Status)
+	}
+
+	resp2 := findResponseEvent(t, events2, "curl")
+	if fmt.Sprint(resp2["exit"]) == "0" {
+		t.Fatalf("response exit = %v, want nonzero", resp2["exit"])
+	}
+
+	stderr := eventText(resp2["stderr"])
+	if stderr == "" {
+		t.Fatalf("response stderr is empty: %+v", resp2)
+	}
+}
+
+func findResponseEvent(t *testing.T, events []engine.Event, kind string) engine.Event {
+	t.Helper()
+
+	for _, ev := range events {
+		if ev.Type() == "response" && ev["kind"] == kind {
+			return ev
+		}
+	}
+
+	t.Fatalf("response event %q not found in %v", kind, eventTypes(events))
+
+	return nil
+}
+
+func findEvent(t *testing.T, events []engine.Event, typ string) engine.Event {
+	t.Helper()
+
+	for _, ev := range events {
+		if ev.Type() == typ {
+			return ev
+		}
+	}
+
+	t.Fatalf("event %q not found in %v", typ, eventTypes(events))
+
+	return nil
+}
+
+func eventText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case json.RawMessage:
+		return string(v)
+	case []string:
+		return strings.Join(v, "\n")
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 func TestRunChainPersistAndSecondRun(t *testing.T) {

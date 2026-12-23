@@ -31,6 +31,8 @@ body { min-height: 100vh; }
   overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: .8rem; max-height: 320px;
 }
 .event-title { font-size: .75rem; text-transform: uppercase; letter-spacing: .03em; color: var(--bs-secondary-color); margin-bottom: .25rem; }
+.event-block details summary.event-title { cursor: pointer; }
+.event-block pre.event-stderr { border-left: 3px solid var(--bs-warning-border-subtle); }
 .event-block.msg-ok { border-color: var(--bs-success-border-subtle); background: var(--bs-success-bg-subtle); }
 .event-block.msg-warn { border-color: var(--bs-warning-border-subtle); background: var(--bs-warning-bg-subtle); }
 .event-block.msg-err { border-color: var(--bs-danger-border-subtle); background: var(--bs-danger-bg-subtle); }

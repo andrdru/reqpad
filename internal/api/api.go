@@ -234,6 +234,7 @@ func (a *API) routes() {
 	a.mux.HandleFunc("POST /api/scenarios/{name}/edit", a.handleScenarioEdit)
 	a.mux.HandleFunc("GET /api/scenarios/{name}/logs", a.handleLogList)
 	a.mux.HandleFunc("GET /api/scenarios/{name}/logs/{file}", a.handleLogGet)
+	a.mux.HandleFunc("GET /api/scenarios/{name}/logs/{file}/events", a.handleLogEvents)
 	a.mux.HandleFunc("POST /api/import/curl", a.handleCurlImport)
 	a.mux.HandleFunc("POST /api/runs", a.handleRunCreate)
 	a.mux.HandleFunc("GET /api/runs/{id}/events", a.handleRunEvents)

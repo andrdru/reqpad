@@ -22,7 +22,7 @@ var ErrInvalidScenario = errors.New("invalid scenario")
 // ErrInvalidEvent signals a malformed event line produced by a script.
 var ErrInvalidEvent = errors.New("invalid event")
 
-// Event is a single run event serialized to JSONL for logs and SSE.
+// Event is a single run event serialized to JSON for SSE.
 type Event map[string]any
 
 // Type returns the event type.

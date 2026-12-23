@@ -250,20 +250,7 @@ func (s *sink) emit(ev Event) {
 		ev["time"] = s.now().Format(time.RFC3339Nano)
 	}
 
-	data, err := ev.JSON()
-	if err != nil {
-		if s.logErr == nil {
-			s.logErr = err
-		}
-
-		if s.onEvent != nil {
-			s.onEvent(ev)
-		}
-
-		return
-	}
-
-	if _, werr := s.logFile.Write(append(data, '\n')); werr != nil && s.logErr == nil {
+	if _, werr := s.logFile.WriteString(FormatLogEvent(ev)); werr != nil && s.logErr == nil {
 		s.logErr = werr
 	}
 
@@ -602,6 +589,7 @@ type runState struct {
 
 func (st *runState) handle(ev Event) {
 	redactSensitive(ev)
+	structureEvent(ev)
 
 	switch ev.Type() {
 	case "step_started":
@@ -625,16 +613,18 @@ func (st *runState) handle(ev Event) {
 }
 
 func redactSensitive(ev Event) {
-	if ev.Type() != "request" {
-		return
+	switch ev.Type() {
+	case "request":
+		if cmd, ok := ev["command"].(string); ok {
+			ev["command"] = redactCommand(cmd)
+		}
+	case "response":
+		for _, field := range []string{"stderr", "headers"} {
+			if text, ok := ev[field].(string); ok {
+				ev[field] = redactCommand(text)
+			}
+		}
 	}
-
-	cmd, ok := ev["command"].(string)
-	if !ok {
-		return
-	}
-
-	ev["command"] = redactCommand(cmd)
 }
 
 func redactCommand(cmd string) string {

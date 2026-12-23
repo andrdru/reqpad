@@ -1,12 +1,11 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -24,12 +23,11 @@ import (
 )
 
 const (
-	eventStreamType   = "text/event-stream"
-	logExt            = ".log"
-	logContentType    = "application/x-ndjson"
-	logReadBufferSize = 64 * 1024
-	initialTailRead   = 4096
-	logFilePerm       = 0o600
+	eventStreamType      = "text/event-stream"
+	logExt               = ".log"
+	logContentType       = "text/yaml; charset=utf-8"
+	logEventsContentType = "application/x-ndjson"
+	logFilePerm          = 0o600
 )
 
 var logTimestampRe = regexp.MustCompile(`^\d{8}-\d{6}(-\d+)?$`)
@@ -291,13 +289,6 @@ func writeRunError(w http.ResponseWriter, err error) {
 }
 
 func appendLogLine(path string, ev engine.Event) {
-	data, err := ev.JSON()
-	if err != nil {
-		slog.Error("api.appendLogLine: marshal event", "error", err)
-
-		return
-	}
-
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, logFilePerm)
 	if err != nil {
 		slog.Error("api.appendLogLine: open log", "error", err)
@@ -305,7 +296,7 @@ func appendLogLine(path string, ev engine.Event) {
 		return
 	}
 
-	if _, err := file.Write(append(data, '\n')); err != nil {
+	if _, err := file.WriteString(engine.FormatLogEvent(ev)); err != nil {
 		slog.Error("api.appendLogLine: write log", "error", err)
 	}
 
@@ -443,7 +434,40 @@ func (a *API) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 		startID = lastID + 1
 	}
 
-	streamLogReader(w, logFile, flusher, startID)
+	streamLogEvents(w, logFile, flusher, startID)
+}
+
+func streamLogEvents(w http.ResponseWriter, file *os.File, flusher http.Flusher, startID int) {
+	events, err := loadLogEvents(file)
+	if err != nil {
+		slog.Error("api.streamLogEvents: parse log", "error", err)
+	}
+
+	for i, ev := range events {
+		if i < startID {
+			continue
+		}
+
+		if writeErr := writeSSEEvent(w, ev, i); writeErr != nil {
+			return
+		}
+	}
+
+	flusher.Flush()
+}
+
+func loadLogEvents(file *os.File) ([]engine.Event, error) {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("api.loadLogEvents: %w", err)
+	}
+
+	events, err := engine.ParseLog(bytes.NewReader(data))
+	if err != nil {
+		return events, fmt.Errorf("api.loadLogEvents: %w", err)
+	}
+
+	return events, nil
 }
 
 func (*API) streamRunEvents(w http.ResponseWriter, r *http.Request, rec *runRecord, flusher http.Flusher) {
@@ -505,57 +529,6 @@ func writeSSEEvent(w http.ResponseWriter, ev engine.Event, id int) error {
 	}
 
 	return nil
-}
-
-func streamLogReader(w http.ResponseWriter, file *os.File, flusher http.Flusher, startID int) {
-	reader := bufio.NewReaderSize(file, logReadBufferSize)
-	id := 0
-
-	for {
-		line, readErr := reader.ReadBytes('\n')
-
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			if id >= startID {
-				if !streamLogLine(w, trimmed, flusher, id) {
-					return
-				}
-			}
-
-			id++
-		}
-
-		if readErr != nil {
-			return
-		}
-	}
-}
-
-func streamLogLine(w http.ResponseWriter, trimmed []byte, flusher http.Flusher, id int) bool {
-	ev, parseErr := parseLogEvent(trimmed)
-	if parseErr != nil {
-		return true
-	}
-
-	if writeErr := writeSSEEvent(w, ev, id); writeErr != nil {
-		return false
-	}
-
-	flusher.Flush()
-
-	return true
-}
-
-func parseLogEvent(line []byte) (engine.Event, error) {
-	var ev engine.Event
-	if err := json.Unmarshal(line, &ev); err != nil {
-		return nil, fmt.Errorf("api.parseLogEvent: %w", err)
-	}
-
-	if ev == nil {
-		return nil, fmt.Errorf("api.parseLogEvent: %w: invalid event", ErrInvalidRequest)
-	}
-
-	return ev, nil
 }
 
 func logMatchesScenario(file, scenarioName string) bool {
@@ -713,98 +686,28 @@ func readLogSummary(path string) (status, eventTime string) {
 		}
 	}()
 
-	info, err := file.Stat()
+	events, err := loadLogEvents(file)
 	if err != nil {
-		return "", ""
+		slog.Error("api.readLogSummary: parse log", "error", err)
 	}
 
 	status = "running"
 
-	reader := bufio.NewReaderSize(file, logReadBufferSize)
-	if firstLine, readErr := reader.ReadBytes('\n'); readErr == nil || len(firstLine) > 0 {
-		eventTime = parseEventTime(firstLine)
+	if len(events) == 0 {
+		return status, ""
 	}
 
-	lastLine, lineErr := readLastLine(file, info.Size())
-	if lineErr != nil {
-		slog.Error("api.readLogSummary: read last line", "error", lineErr)
-	}
+	eventTime, _ = events[0]["time"].(string)
+	last := events[len(events)-1]
 
-	if statusFromLine := parseLastStatus(lastLine); statusFromLine != "" {
-		status = statusFromLine
+	if last.Type() == "run_done" {
+		status = last.Status()
 	}
 
 	return status, eventTime
 }
 
-func readLastLine(file *os.File, size int64) ([]byte, error) {
-	if size <= 0 {
-		return nil, nil
-	}
-
-	chunk := int64(initialTailRead)
-
-	for {
-		if chunk > size {
-			chunk = size
-		}
-
-		buf := make([]byte, chunk)
-		offset := size - chunk
-
-		if _, err := file.ReadAt(buf, offset); err != nil && offset > 0 {
-			return nil, fmt.Errorf("api.readLastLine: %w", err)
-		}
-
-		trimmed := bytes.TrimRight(buf, "\r\n")
-		if len(trimmed) == 0 && offset > 0 {
-			chunk *= 2
-
-			continue
-		}
-
-		if idx := bytes.LastIndexByte(trimmed, '\n'); idx >= 0 {
-			return trimmed[idx+1:], nil
-		}
-
-		if offset == 0 {
-			return trimmed, nil
-		}
-
-		chunk *= 2
-	}
-}
-
-func parseLastStatus(line []byte) string {
-	var ev struct {
-		Type   string `json:"type"`
-		Status string `json:"status"`
-	}
-
-	if len(line) == 0 || json.Unmarshal(line, &ev) != nil {
-		return ""
-	}
-
-	if ev.Type == "run_done" {
-		return ev.Status
-	}
-
-	return ""
-}
-
-func parseEventTime(line []byte) string {
-	var ev struct {
-		Time string `json:"time"`
-	}
-
-	if json.Unmarshal(bytes.TrimSpace(line), &ev) != nil {
-		return ""
-	}
-
-	return ev.Time
-}
-
-func (a *API) handleLogGet(w http.ResponseWriter, r *http.Request) {
+func (a *API) openScenarioLog(w http.ResponseWriter, r *http.Request) (*os.File, string, bool) {
 	name := r.PathValue("name")
 	file := r.PathValue("file")
 
@@ -812,34 +715,44 @@ func (a *API) handleLogGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeError(w, http.StatusNotFound, "log not found")
 
-		return
+		return nil, "", false
 	}
 
 	if !isRegularFile(scenarioPath) {
 		writeError(w, http.StatusNotFound, "log not found")
 
-		return
+		return nil, "", false
 	}
 
 	if !logMatchesScenario(file, name) {
 		writeError(w, http.StatusNotFound, "log not found")
 
-		return
+		return nil, "", false
 	}
 
 	path, err := a.logPath(file)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "log not found")
 
-		return
+		return nil, "", false
 	}
 
 	logFile, err := openRegularFile(path)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "log not found")
 
+		return nil, "", false
+	}
+
+	return logFile, file, true
+}
+
+func (a *API) handleLogGet(w http.ResponseWriter, r *http.Request) {
+	logFile, file, ok := a.openScenarioLog(w, r)
+	if !ok {
 		return
 	}
+
 	defer func() {
 		if closeErr := logFile.Close(); closeErr != nil {
 			slog.Error("api.handleLogGet: close log file", "error", closeErr)
@@ -856,4 +769,41 @@ func (a *API) handleLogGet(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", logContentType)
 
 	http.ServeContent(w, r, file, info.ModTime(), logFile)
+}
+
+func (a *API) handleLogEvents(w http.ResponseWriter, r *http.Request) {
+	logFile, _, ok := a.openScenarioLog(w, r)
+	if !ok {
+		return
+	}
+
+	defer func() {
+		if closeErr := logFile.Close(); closeErr != nil {
+			slog.Error("api.handleLogEvents: close log file", "error", closeErr)
+		}
+	}()
+
+	events, err := loadLogEvents(logFile)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+
+		return
+	}
+
+	w.Header().Set("Content-Type", logEventsContentType)
+	w.WriteHeader(http.StatusOK)
+
+	for _, ev := range events {
+		data, marshalErr := ev.JSON()
+		if marshalErr != nil {
+			slog.Error("api.handleLogEvents: marshal event", "error", marshalErr)
+
+			continue
+		}
+
+		//nolint:gosec // NDJSON of JSON-encoded events with non-HTML content type
+		if _, writeErr := w.Write(append(data, '\n')); writeErr != nil {
+			return
+		}
+	}
 }

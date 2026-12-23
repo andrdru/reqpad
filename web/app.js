@@ -611,7 +611,10 @@ steps:
 
     switch (ev.type) {
       case 'request':
-        step.items.push({ type: 'request', line: ev.line, command: ev.command });
+        step.items.push({
+          type: 'request', line: ev.line, command: ev.command,
+          method: ev.method, url: ev.url, headers: ev.headers, body: ev.body,
+        });
         break;
       case 'response':
         step.items.push({ type: 'response', ev });
@@ -688,6 +691,53 @@ steps:
     }
   }
 
+  function textValue(value) {
+    if (Array.isArray(value)) return value.join('\n');
+    if (typeof value === 'string') return value;
+    if (value === undefined || value === null) return '';
+    return JSON.stringify(value, null, 2);
+  }
+
+  function payloadText(value) {
+    if (typeof value === 'string') return value;
+    if (value === undefined || value === null) return '';
+    return JSON.stringify(value, null, 2);
+  }
+
+  function addCopyButton(block, text, label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-outline-secondary btn-sm py-0 px-2 mt-2';
+    btn.textContent = label;
+    btn.addEventListener('click', async () => {
+      try {
+        await copyToClipboard(text);
+        toast('Скопировано', true);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    block.appendChild(btn);
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      if (!document.execCommand('copy')) throw new Error('Не удалось скопировать');
+    } finally {
+      ta.remove();
+    }
+  }
+
   function renderTimeline(container, stepState, onlyStep) {
     if (!stepState || stepState.order.length === 0) return;
     let names = onlyStep ? [onlyStep] : stepState.order;
@@ -718,16 +768,50 @@ steps:
         const block = document.createElement('div');
         block.className = 'event-block';
         if (item.type === 'request') {
-          block.innerHTML = '<div class="event-title">Запрос' + (item.line ? ' (стр. ' + esc(item.line) + ')' : '') + '</div>' +
+          const title = 'Запрос' +
+            (item.method && item.url ? ' — ' + esc(item.method) + ' ' + esc(item.url) : '') +
+            (item.line ? ' (стр. ' + esc(item.line) + ')' : '');
+          let html = '<div class="event-title">' + title + '</div>' +
             '<pre>' + esc(item.command) + '</pre>';
+          if (item.headers && item.headers.length) {
+            html += '<details class="mt-2"><summary class="event-title">Заголовки запроса</summary><pre>' +
+              esc(textValue(item.headers)) + '</pre></details>';
+          }
+          if (item.body !== undefined && item.body !== null && item.body !== '') {
+            html += '<div class="event-title mt-2">Тело запроса</div><pre>' + esc(payloadText(item.body)) + '</pre>';
+          }
+          block.innerHTML = html;
+          addCopyButton(block, item.command, 'Копировать curl');
         } else if (item.type === 'response') {
           const ev = item.ev;
+          let html = '';
           if (ev.kind === 'curl') {
-            block.innerHTML = '<div class="event-title">Ответ curl — статус ' + esc(ev.status) + '</div>' +
-              '<pre>' + esc(ev.body || '') + '</pre>';
+            html += '<div class="event-title">Ответ curl — статус ' + esc(ev.status) +
+              (ev.exit !== undefined ? ', exit ' + esc(ev.exit) : '') + '</div>';
+            if (textValue(ev.stderr)) {
+              html += '<div class="event-title mt-2">stderr</div><pre class="event-stderr">' +
+                esc(textValue(ev.stderr)) + '</pre>';
+            }
+            if (textValue(ev.headers)) {
+              html += '<details class="mt-2"><summary class="event-title">Заголовки ответа</summary><pre>' +
+                esc(textValue(ev.headers)) + '</pre></details>';
+            }
+            html += '<div class="event-title mt-2">Тело ответа</div><pre>' + esc(payloadText(ev.body)) + '</pre>';
+            block.innerHTML = html;
+            if (ev.body !== undefined && ev.body !== null && ev.body !== '') {
+              addCopyButton(block, payloadText(ev.body), 'Копировать тело');
+            }
           } else {
-            block.innerHTML = '<div class="event-title">Команда — exit ' + esc(ev.exit) + '</div>' +
-              '<pre>' + esc(ev.out || '') + '</pre>';
+            html += '<div class="event-title">Команда — exit ' + esc(ev.exit) + '</div>';
+            if (textValue(ev.stderr)) {
+              html += '<div class="event-title mt-2">stderr</div><pre class="event-stderr">' +
+                esc(textValue(ev.stderr)) + '</pre>';
+            }
+            html += '<div class="event-title mt-2">stdout</div><pre>' + esc(payloadText(ev.out)) + '</pre>';
+            block.innerHTML = html;
+            if (ev.out !== undefined && ev.out !== null && ev.out !== '') {
+              addCopyButton(block, payloadText(ev.out), 'Копировать stdout');
+            }
           }
         } else if (item.type === 'var_set') {
           block.innerHTML = '<div class="event-title">Присваивание' + (item.top ? ' (сохраняется)' : ' (локально)') + '</div>' +
@@ -1481,19 +1565,27 @@ steps:
     byId('log-title').textContent = file;
     byId('log-timeline').innerHTML = '';
     byId('log-raw').textContent = '';
+    const base = '/api/scenarios/' + encodeURIComponent(state.currentName) + '/logs/' + encodeURIComponent(file);
     let text;
     try {
-      text = await fetchText('/api/scenarios/' + encodeURIComponent(state.currentName) +
-        '/logs/' + encodeURIComponent(file));
+      text = await fetchText(base);
     } catch (err) {
       if (token === state.logs.token) toast(err.message);
       return;
     }
     if (token !== state.logs.token || !state.currentName) return;
-    const allLines = text.split('\n').filter((line) => line.trim());
+    let eventsText;
+    try {
+      eventsText = await fetchText(base + '/events');
+    } catch (err) {
+      if (token === state.logs.token) toast(err.message);
+      return;
+    }
+    if (token !== state.logs.token || !state.currentName) return;
+    const allLines = eventsText.split('\n').filter((line) => line.trim());
     const truncated = allLines.length > MAX_LOG_LINES;
     const lines = truncated ? allLines.slice(-MAX_LOG_LINES) : allLines;
-    state.logs.text = lines.join('\n');
+    state.logs.text = text;
     const logState = newRunState();
     logState.active = false;
     for (const line of lines) {
@@ -1502,10 +1594,13 @@ steps:
       applyEvent(logState, ev, false);
     }
     renderTimeline(byId('log-timeline'), logState);
-    byId('log-raw').textContent = (truncated
-      ? '// показаны последние ' + MAX_LOG_LINES + ' из ' + allLines.length + ' строк\n' : '') +
-      state.logs.text;
+    byId('log-raw').textContent = rawLogText(state.logs.text, truncated, allLines.length);
     applyLogViewMode();
+  }
+
+  function rawLogText(text, truncated, totalEvents) {
+    if (!truncated) return text;
+    return '// в логе больше ' + MAX_LOG_LINES + ' событий (всего ' + totalEvents + '), таймлайн показан последними\n' + text;
   }
 
   function applyLogViewMode() {

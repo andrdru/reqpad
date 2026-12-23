@@ -585,14 +585,19 @@ func TestRunEventsLogsPersist(t *testing.T) {
 		t.Fatalf("log get status = %d", status)
 	}
 
-	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
-	if len(lines) == 0 {
-		t.Fatalf("empty log")
+	if !strings.Contains(string(content), "type: run_done") || !strings.Contains(string(content), "status: success") {
+		t.Fatalf("log must contain run_done YAML event:\n%s", content)
 	}
 
-	var last map[string]any
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || last["type"] != "run_done" {
-		t.Fatalf("last log line = %q err=%v", lines[len(lines)-1], err)
+	status, eventsContent := ts.do(http.MethodGet,
+		"/api/scenarios/basic/logs/"+created.RunID+".log/events", nil)
+	if status != http.StatusOK {
+		t.Fatalf("log events status = %d", status)
+	}
+
+	if !strings.Contains(string(eventsContent), `"type":"step_started"`) ||
+		!strings.Contains(string(eventsContent), `"type":"run_done"`) {
+		t.Fatalf("log events = %s", eventsContent)
 	}
 }
 
@@ -1034,7 +1039,8 @@ func TestE2EFlow(t *testing.T) {
 	}
 
 	status, logContent := ts.do(http.MethodGet, "/api/scenarios/e2e/logs/"+logList.Logs[0].File, nil)
-	if status != http.StatusOK || !strings.Contains(string(logContent), `\"id\":\"42\"`) {
+	if status != http.StatusOK || !strings.Contains(string(logContent), "body: |") ||
+		!strings.Contains(string(logContent), `"id": "42"`) {
 		t.Fatalf("log = %d %s", status, logContent)
 	}
 }

@@ -416,6 +416,7 @@ func (g *gen) command(s *script.Command) error {
 	g.cmdSeq++
 	headerFile := fmt.Sprintf("$REQ_TMPDIR/headers_%d", g.cmdSeq)
 	bodyFile := fmt.Sprintf("$REQ_TMPDIR/body_%d", g.cmdSeq)
+	stderrFile := fmt.Sprintf("$REQ_TMPDIR/stderr_%d", g.cmdSeq)
 
 	g.writeLines(headerLines)
 
@@ -431,21 +432,28 @@ func (g *gen) command(s *script.Command) error {
 	code := strings.TrimSpace(execCode.String())
 
 	if s.IsCurl {
-		fmt.Fprintf(&g.steps, "  REQ_STATUS=$(\n%s\n  )\n  REQ_EXIT=$?\n", code)
-		g.writeCommandCheck("  ")
+		fmt.Fprintf(&g.steps, "  REQ_STATUS=$(\n  (\n%s\n  ) 2>%s\n  )\n  REQ_EXIT=$?\n", code, stderrFile)
+		writeReadFile(&g.steps, "REQ_STDERR", stderrFile)
 		g.steps.WriteString("  REQ_OUT=\"\"\n  if [[ -f \"$REQ_BODY\" ]]; then REQ_OUT=$(cat \"$REQ_BODY\"); fi\n")
+		writeReadFile(&g.steps, "REQ_HEADERS_TEXT", `"$REQ_HEADERS"`)
 		g.steps.WriteString("  req_sync_stdin\n")
-		g.steps.WriteString("  req_emit_response_curl \"$REQ_STATUS\" \"$REQ_OUT\"\n")
+		g.steps.WriteString("  req_emit_response_curl \"$REQ_STATUS\" \"$REQ_EXIT\" \"$REQ_OUT\" \"$REQ_HEADERS_TEXT\" \"$REQ_STDERR\"\n")
+		g.writeCommandCheck("  ")
 
 		return nil
 	}
 
-	fmt.Fprintf(&g.steps, "  REQ_OUT=$(\n%s\n  )\n  REQ_EXIT=$?\n", code)
-	g.writeCommandCheck("  ")
+	fmt.Fprintf(&g.steps, "  REQ_OUT=$(\n  (\n%s\n  ) 2>%s\n  )\n  REQ_EXIT=$?\n", code, stderrFile)
+	writeReadFile(&g.steps, "REQ_STDERR", stderrFile)
 	g.steps.WriteString("  req_sync_stdin\n")
-	g.steps.WriteString("  req_emit_response_cmd \"$REQ_EXIT\" \"$REQ_OUT\"\n")
+	g.steps.WriteString("  req_emit_response_cmd \"$REQ_EXIT\" \"$REQ_OUT\" \"$REQ_STDERR\"\n")
+	g.writeCommandCheck("  ")
 
 	return nil
+}
+
+func writeReadFile(sb *strings.Builder, varName, path string) {
+	fmt.Fprintf(sb, "  %s=\"\"\n  if [[ -f %s ]]; then %s=$(cat %s); fi\n", varName, path, varName, path)
 }
 
 func (g *gen) inlineCallLines(sub script.Subst, varName string) []string {
@@ -620,13 +628,13 @@ req_emit_response_curl() {
     status=0
   fi
 
-  printf '{"type":"response","step":"%s","kind":"curl","status":%s,"body":"%s"}\n' \
-    "$(req_json_esc "$REQ_STEP")" "$status" "$(req_json_esc "$2")" >&3
+  printf '{"type":"response","step":"%s","kind":"curl","status":%s,"exit":%s,"body":"%s","headers":"%s","stderr":"%s"}\n' \
+    "$(req_json_esc "$REQ_STEP")" "$status" "$2" "$(req_json_esc "$3")" "$(req_json_esc "$4")" "$(req_json_esc "$5")" >&3
 }
 
 req_emit_response_cmd() {
-  printf '{"type":"response","step":"%s","kind":"command","exit":%s,"out":"%s"}\n' \
-    "$(req_json_esc "$REQ_STEP")" "$1" "$(req_json_esc "$2")" >&3
+  printf '{"type":"response","step":"%s","kind":"command","exit":%s,"out":"%s","stderr":"%s"}\n' \
+    "$(req_json_esc "$REQ_STEP")" "$1" "$(req_json_esc "$2")" "$(req_json_esc "$3")" >&3
 }
 
 req_emit_var_set() {
